@@ -85,6 +85,28 @@
           "sha256": "142dda06f7f89f410fd4ff07aa682660ba64bc087343032ea1c611590137cb66"
         }
       ]
+    },
+    {
+      "key": "seed3d",
+      "name": "Seed3D",
+      "icon": "text:S3",
+      "description": {
+        "en": "Volcengine Ark Seed3D 3.0 image-to-3D generation",
+        "zh": "火山方舟 Seed3D 3.0 图生三维"
+      },
+      "website": "https://github.com/sunyuhang404/trident-api-plugin",
+      "models": ["doubao-seed3d-3-0-261128"],
+      "baseUrl": "https://ark.cn-beijing.volces.com",
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "kind": "task",
+          "path": "plugins/tasks/seed3d/1.0.0/plugin.js",
+          "sha256": "2b937ed2c3ed34153d7915b3ff3a1730647883bbaf4ab9014b00c7a598431a42",
+          "baseUrl": "https://ark.cn-beijing.volces.com"
+        }
+      ]
     }
   ]
 }

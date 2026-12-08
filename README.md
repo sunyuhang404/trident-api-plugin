@@ -5,7 +5,7 @@ new-api 任务插件市场源。当前包含：
 - **Tripo**：三维生成
 - **BytePlus ModelArk**：火山海外版（Dreamina Seedance 视频、Seedream / Dola 图片）
 - **HappyWan**：阿里云百炼 HappyWan 视频生成
-- **HappyWan**：阿里云百炼 HappyWan 视频生成
+- **Seed3D**：火山方舟 Seed3D 3.0 图生三维
 
 管理后台把本仓库的 `index.json` 配成市场源后，浏览器会按索引去拉对应的 `plugin.js`。
 
@@ -14,7 +14,9 @@ new-api 任务插件市场源。当前包含：
 - `plugins/tasks/tripo/1.0.0/plugin.js`：Tripo 插件
 - `plugins/tasks/byteplus/1.0.0/plugin.js`：BytePlus ModelArk 插件
 - `plugins/tasks/happywan/1.0.0/plugin.js`：HappyWan 插件
+- `plugins/tasks/seed3d/1.0.0/plugin.js`：Seed3D 插件
 - `index.json`：市场索引
+- `AGENTS.md`：插件开发规范。改插件前先读，其中包含换行与索引 SHA-256
 - `tests/`：插件自检
 
 ## Tripo
@@ -109,10 +111,28 @@ Seed 走 Chat / Responses，不是视频图片任务插件。海外用火山方�
 
 变更记录见 `plugins/tasks/happywan/1.0.0/CHANGELOG.md`。
 
+## Seed3D 3.0（火山方舟）
+
+这是类型 61「任务插件」渠道，不占用国内豆包的渠道类型 45 / 54。控制台安装 `seed3d` 后：
+
+1. 新建渠道，类型选 **Task Plugin**
+2. 绑定插件 `seed3d`
+3. Base URL 可留空（默认 `https://ark.cn-beijing.volces.com`），Key 填方舟 API Key
+4. 模型列表勾选 `doubao-seed3d-3-0-261128`。接入点 ID 通过渠道模型映射发到上游
+5. 到「模型定价」里分别填写几何生成单价和纹理生成单价，单位是美元/百万 token。官方刊例是 0.08 元/千 token，即 80 元/百万 token。插件不写汇率
+
+官方路径（也会挂在 `/seed3d` 下）：
+
+- `POST /api/v3/contents/generations/tasks`
+- `GET /api/v3/contents/generations/tasks/:task_id`
+
+三种任务：图生白模、图生带纹理、白模贴纹理。预扣按档位固定 token，成功后改用查询响应里的 `geometry_tokens` 和 `texture_tokens` 结算。列表、取消和删除不由插件代理。字段说明见 `docs/seed3d-3.0.md`。
+
 ## 自检
 
 ```bash
 node --test tests/tripo-text-to-model.test.mjs
 node --test tests/byteplus-models.test.mjs
 node --test tests/happywan-video.test.mjs
+node --test tests/seed3d.test.mjs
 ```
