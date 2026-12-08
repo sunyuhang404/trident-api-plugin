@@ -65,6 +65,26 @@
           "baseUrl": "https://ark.ap-southeast.bytepluses.com"
         }
       ]
+    },
+    {
+      "key": "happywan",
+      "name": "HappyWan",
+      "icon": "text:HW",
+      "description": {
+        "en": "Alibaba Model Studio HappyWan video generation",
+        "zh": "阿里云百炼 HappyWan 视频生成"
+      },
+      "website": "https://github.com/sunyuhang404/trident-api-plugin",
+      "models": ["happywan", "happywan-prime"],
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "kind": "task",
+          "path": "plugins/tasks/happywan/1.0.0/plugin.js",
+          "sha256": "afc61470ca7fe57756d5edc64a10605ba808feb33060dcc40725fee345bac0de"
+        }
+      ]
     }
   ]
 }

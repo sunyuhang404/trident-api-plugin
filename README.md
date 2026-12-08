@@ -4,6 +4,8 @@ new-api 任务插件市场源。当前包含：
 
 - **Tripo**：三维生成
 - **BytePlus ModelArk**：火山海外版（Dreamina Seedance 视频、Seedream / Dola 图片）
+- **HappyWan**：阿里云百炼 HappyWan 视频生成
+- **HappyWan**：阿里云百炼 HappyWan 视频生成
 
 管理后台把本仓库的 `index.json` 配成市场源后，浏览器会按索引去拉对应的 `plugin.js`。
 
@@ -11,6 +13,7 @@ new-api 任务插件市场源。当前包含：
 
 - `plugins/tasks/tripo/1.0.0/plugin.js`：Tripo 插件
 - `plugins/tasks/byteplus/1.0.0/plugin.js`：BytePlus ModelArk 插件
+- `plugins/tasks/happywan/1.0.0/plugin.js`：HappyWan 插件
 - `index.json`：市场索引
 - `tests/`：插件自检
 
@@ -84,9 +87,32 @@ Seed 走 Chat / Responses，不是视频图片任务插件。海外用火山方�
 
 插件不内置价格。价格保存在网关模型定价里。变更记录见 `plugins/tasks/byteplus/1.0.0/CHANGELOG.md`。
 
+## HappyWan（阿里云百炼）
+
+这是类型 61「任务插件」渠道，不占用百炼渠道类型 17。控制台安装 `happywan` 后：
+
+1. 新建渠道，类型选 **Task Plugin**
+2. 绑定插件 `happywan`
+3. Base URL 填工作空间地址，例如 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com`。模型、接入点和 API Key 必须在同一地域。北京、新加坡、日本、法兰克福、美东、香港的域名见官方文档
+4. Key 填百炼 API Key
+5. 模型列表勾选 `happywan`（标准版）和 `happywan-prime`（优速版）
+6. 到「模型定价」里按任务类型 × 分辨率填写视频生成单价。插件不写价格
+
+官方路径（也会挂在 `/happywan` 下）：
+
+- `POST /api/v1/services/aigc/video-generation/video-synthesis`
+- `GET /api/v1/tasks/:task_id`
+
+也支持 `openai_video`。文生、首帧、尾帧、首尾帧可以直接用提示词和图片 URL。参考生视频、视频编辑、视频延长走官方请求体，或在 `metadata.media` 里放同样的素材。
+
+定价页一共 21 行：7 种任务 × 3 档分辨率（480P / 720P / 1080P），数量是秒。未指定时长或时长为 `-1` 时按 45 秒预扣，完成后按 `output_video_duration` 结算。音频开关不单独计价。价格以控制台填写的为准，官方这篇接口文档没有刊例价。
+
+变更记录见 `plugins/tasks/happywan/1.0.0/CHANGELOG.md`。
+
 ## 自检
 
 ```bash
 node --test tests/tripo-text-to-model.test.mjs
 node --test tests/byteplus-models.test.mjs
+node --test tests/happywan-video.test.mjs
 ```
