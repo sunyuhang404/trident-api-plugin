@@ -82,7 +82,7 @@
           "version": "1.0.0",
           "kind": "task",
           "path": "plugins/tasks/happywan/1.0.0/plugin.js",
-          "sha256": "afc61470ca7fe57756d5edc64a10605ba808feb33060dcc40725fee345bac0de"
+          "sha256": "142dda06f7f89f410fd4ff07aa682660ba64bc087343032ea1c611590137cb66"
         }
       ]
     }
