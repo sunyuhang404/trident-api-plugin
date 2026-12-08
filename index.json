@@ -5,7 +5,10 @@
     {
       "key": "tripo",
       "name": "Tripo",
-      "icon": "text:Tr",
+      "iconFile": {
+        "path": "plugins/tasks/tripo/1.0.0/icon.svg",
+        "sha256": "a0f89d13751d1e3d2e51e52761fcb668d3024b992820039adc7281b3f0d222b5"
+      },
       "description": {
         "en": "Tripo 3D generation through the Tripo OpenAPI task endpoint",
         "zh": "通过 Tripo OpenAPI 任务接口生成三维模型"
@@ -37,7 +40,10 @@
     {
       "key": "byteplus",
       "name": "BytePlus ModelArk",
-      "icon": "text:BP",
+      "iconFile": {
+        "path": "plugins/tasks/byteplus/1.0.0/icon.svg",
+        "sha256": "8e80b4f36fbdeffad07418fd0fd1d2b14a681a7a018adebf8050c7cece4b628f"
+      },
       "description": {
         "en": "BytePlus ModelArk Dreamina Seedance video and Seedream / Dola image generation",
         "zh": "BytePlus ModelArk Dreamina Seedance 视频与 Seedream / Dola 图片生成"
@@ -69,7 +75,10 @@
     {
       "key": "happywan",
       "name": "HappyWan",
-      "icon": "text:HW",
+      "iconFile": {
+        "path": "plugins/tasks/happywan/1.0.0/icon.svg",
+        "sha256": "7bf68cb4b5fa509ffacb0dd345154e23dc9b3aecc271caef05f98081a989643f"
+      },
       "description": {
         "en": "Alibaba Model Studio HappyWan video generation",
         "zh": "阿里云百炼 HappyWan 视频生成"
@@ -89,7 +98,10 @@
     {
       "key": "seed3d",
       "name": "Seed3D",
-      "icon": "text:S3",
+      "iconFile": {
+        "path": "plugins/tasks/seed3d/1.0.0/icon.svg",
+        "sha256": "6c6303b45348329492fa4fb1a2b80255a9e4411500ee08c0516559d08498e4a3"
+      },
       "description": {
         "en": "Volcengine Ark Seed3D 3.0 image-to-3D generation",
         "zh": "火山方舟 Seed3D 3.0 图生三维"
