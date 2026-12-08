@@ -60,6 +60,13 @@ const USAGE_SCHEMA = {
     unit: "second",
     description: { en: "Video generation unit price", zh: "视频生成单价" },
   },
+  // Official billing charges input video seconds separately. The rate still
+  // follows the output resolution, so it is a second price on every row.
+  input_video_seconds: {
+    type: "number",
+    unit: "second",
+    description: { en: "Video input unit price", zh: "视频输入单价" },
+  },
   resolution: {
     enum: RESOLUTIONS,
     enumLabels: RESOLUTION_LABELS,
@@ -75,11 +82,11 @@ const USAGE_SCHEMA = {
 const USAGE_EXAMPLES = TASK_TYPES.map(function (taskType) {
   return {
     label: TASK_TYPE_LABELS[taskType].zh + " · 1080P · 5秒",
-    facts: { seconds: 5, resolution: "1080P", task_type: taskType },
+    facts: { seconds: 5, input_video_seconds: taskType === "edit" || taskType === "extend" ? 5 : 0, resolution: "1080P", task_type: taskType },
   };
 }).concat([
-  { label: "文生视频 · 720P · 5秒", facts: { seconds: 5, resolution: "720P", task_type: "text_to_video" } },
-  { label: "文生视频 · 480P · 5秒", facts: { seconds: 5, resolution: "480P", task_type: "text_to_video" } },
+  { label: "文生视频 · 720P · 5秒", facts: { seconds: 5, input_video_seconds: 0, resolution: "720P", task_type: "text_to_video" } },
+  { label: "文生视频 · 480P · 5秒", facts: { seconds: 5, input_video_seconds: 0, resolution: "480P", task_type: "text_to_video" } },
 ]);
 
 export const meta = {
@@ -91,7 +98,7 @@ export const meta = {
     en: "Alibaba Model Studio HappyWan video generation",
     zh: "阿里云百炼 HappyWan 视频生成",
   },
-  version: "1.0.0",
+  version: "1.0.1",
   author: { name: "sunyuhang404", url: "https://github.com/sunyuhang404/trident-api-plugin" },
   models: MODELS,
   fetchMode: "per_task",
@@ -455,12 +462,30 @@ export function parseSubmitResponse(ctx, resp) {
   return { taskId: taskId, taskData: resp.body };
 }
 
+function reservedInputSeconds(vendorBody) {
+  const media = vendorBody && vendorBody.input && Array.isArray(vendorBody.input.media) ? vendorBody.input.media : [];
+  for (const item of media) {
+    if (item && item.type === "reference_video") return MAX_DURATION;
+  }
+  return 0;
+}
+
+function nonNegativeNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
   const prepared = prepare(req.vendorBody || req);
   const seconds = reserveSeconds(prepared.duration);
   if (ctx.usagePurpose === "billing_ratios") return { seconds: seconds };
-  return { seconds: seconds, task_type: prepared.taskType, resolution: prepared.resolution };
+  return {
+    seconds: seconds,
+    input_video_seconds: reservedInputSeconds(prepared.vendorBody),
+    task_type: prepared.taskType,
+    resolution: prepared.resolution,
+  };
 }
 
 export function buildQueryRequest(ctx) {
@@ -511,6 +536,8 @@ export function extractUsageOnComplete(task, taskResult, body) {
   const seconds = positiveNumber(usage.output_video_duration) || positiveNumber(usage.duration);
   const facts = {};
   if (seconds) facts.seconds = seconds;
+  const inputSeconds = nonNegativeNumber(usage.input_video_duration);
+  facts.input_video_seconds = inputSeconds === null ? 0 : inputSeconds;
   const resolution = resolutionFromUsage(usage);
   if (resolution) facts.resolution = resolution;
   return facts;

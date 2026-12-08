@@ -1,12 +1,18 @@
 ---
 changelogVersion: 1
 plugin: happywan
-version: "1.0.0"
+version: "1.0.1"
 locale: en
 translations:
   zh-CN: CHANGELOG.zh-CN.md
 ---
 # Changelog
+
+## [1.0.1]
+
+### Added
+
+- Pricing rows include a video input unit price. Requests with a reference video reserve its seconds and settle `input_video_duration`.
 
 ## [1.0.0]
 

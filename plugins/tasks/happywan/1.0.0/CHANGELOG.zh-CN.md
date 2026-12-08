@@ -1,10 +1,16 @@
 ---
 changelogVersion: 1
 plugin: happywan
-version: "1.0.0"
+version: "1.0.1"
 locale: zh-CN
 ---
 # Changelog
+
+## [1.0.1]
+
+### Added
+
+- 定价行增加视频输入单价。带参考视频的请求按秒预扣，完成后按 `input_video_duration` 结算。
 
 ## [1.0.0]
 

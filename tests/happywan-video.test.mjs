@@ -28,13 +28,15 @@ function driver(intent, extra) {
 
 test('marketplace meta lists both HappyWan models and every price row', () => {
   assert.equal(plugin.meta.key, 'happywan');
-  assert.equal(plugin.meta.version, '1.0.0');
+  assert.equal(plugin.meta.version, '1.0.1');
   assert.equal(plugin.meta.channelTypes, undefined);
   assert.equal(plugin.meta.baseUrl, undefined);
   assert.deepEqual(plugin.meta.models, ['happywan', 'happywan-prime']);
   const schema = plugin.meta.usageSchema;
   assert.equal(schema.seconds.unit, 'second');
   assert.equal(schema.seconds.description.zh, '视频生成单价');
+  assert.equal(schema.input_video_seconds.unit, 'second');
+  assert.equal(schema.input_video_seconds.description.zh, '视频输入单价');
   assert.deepEqual(schema.task_type.enum, [
     'text_to_video',
     'first_frame',
@@ -60,7 +62,7 @@ test('text to video reserves 45 seconds at 1080P and sends the async header', ()
   assert.equal(intent.action, 'text_to_video');
   const ctx = driver(intent);
   const facts = plugin.extractUsage(ctx);
-  assert.deepEqual(facts, { seconds: 45, task_type: 'text_to_video', resolution: '1080P' });
+  assert.deepEqual(facts, { seconds: 45, input_video_seconds: 0, task_type: 'text_to_video', resolution: '1080P' });
   assert.deepEqual(plugin.extractUsage(Object.assign({ usagePurpose: 'billing_ratios' }, ctx)), { seconds: 45 });
   const descriptor = plugin.buildSubmitRequest(ctx);
   assert.equal(descriptor.url, workspace + '/api/v1/services/aigc/video-generation/video-synthesis');
@@ -78,7 +80,7 @@ test('explicit duration and resolution are the reserved price row', () => {
     parameters: { resolution: '720p', duration: 8, ratio: '16:9' },
   });
   const facts = plugin.extractUsage(driver(intent));
-  assert.deepEqual(facts, { seconds: 8, task_type: 'text_to_video', resolution: '720P' });
+  assert.deepEqual(facts, { seconds: 8, input_video_seconds: 0, task_type: 'text_to_video', resolution: '720P' });
 });
 
 test('frame combinations classify first, last, and both', () => {
@@ -148,7 +150,9 @@ test('reference, edit, and extend are separate price rows', () => {
   assert.equal(plugin.extractUsage(driver(reference)).resolution, '480P');
   assert.equal(plugin.extractUsage(driver(edit)).task_type, 'edit');
   assert.equal(plugin.extractUsage(driver(edit)).seconds, 45);
-  assert.deepEqual(plugin.extractUsage(driver(extend)), { seconds: 6, task_type: 'extend', resolution: '1080P' });
+  assert.equal(plugin.extractUsage(driver(edit)).input_video_seconds, 45);
+  assert.equal(plugin.extractUsage(driver(reference)).input_video_seconds, 0);
+  assert.deepEqual(plugin.extractUsage(driver(extend)), { seconds: 6, input_video_seconds: 45, task_type: 'extend', resolution: '1080P' });
 });
 
 test('rejects combinations the official API does not allow', () => {
@@ -210,7 +214,16 @@ test('completion settles the output duration and reported resolution', () => {
     usage: { output_video_duration: 4.8, duration: 4.8, SR: 720, video_count: 1 },
   };
   assert.equal(plugin.parseTaskResult({}, body).status, 'SUCCESS');
-  assert.deepEqual(plugin.extractUsageOnComplete({}, { status: 'SUCCESS' }, body), { seconds: 4.8, resolution: '720P' });
+  assert.deepEqual(plugin.extractUsageOnComplete({}, { status: 'SUCCESS' }, body), { seconds: 4.8, input_video_seconds: 0, resolution: '720P' });
+  const withInput = {
+    output: body.output,
+    usage: { output_video_duration: 6, input_video_duration: 5.2, SR: 1080 },
+  };
+  assert.deepEqual(plugin.extractUsageOnComplete({}, { status: 'SUCCESS' }, withInput), {
+    seconds: 6,
+    input_video_seconds: 5.2,
+    resolution: '1080P',
+  });
   const artifacts = plugin.listArtifacts({ status: 'SUCCESS', data: body });
   assert.deepEqual(
     artifacts.map((item) => item.key),
@@ -235,7 +248,7 @@ test('openai video keeps a mapped alias and sends the upstream model', () => {
   assert.equal(descriptor.body.model, 'happywan');
   assert.equal(descriptor.rewriteModel, 'happywan');
   assert.equal(descriptor.model, undefined);
-  assert.deepEqual(plugin.extractUsage(ctx), { seconds: 5, task_type: 'text_to_video', resolution: '1080P' });
+  assert.deepEqual(plugin.extractUsage(ctx), { seconds: 5, input_video_seconds: 0, task_type: 'text_to_video', resolution: '1080P' });
   assert.throws(
     () =>
       plugin.protocols.openai_video.decodeRequest({
@@ -284,7 +297,7 @@ test('openai video maps one image to the first-frame price row', () => {
     },
   });
   assert.equal(intent.action, 'first_frame');
-  assert.deepEqual(plugin.extractUsage(driver(intent)), { seconds: 5, task_type: 'first_frame', resolution: '1080P' });
+  assert.deepEqual(plugin.extractUsage(driver(intent)), { seconds: 5, input_video_seconds: 0, task_type: 'first_frame', resolution: '1080P' });
 });
 
 test('openai video retrieve reports upstream and host failure reasons', () => {
