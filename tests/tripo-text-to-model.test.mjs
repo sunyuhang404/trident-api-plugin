@@ -9,11 +9,15 @@ const pluginPath = process.env.TRIPO_PLUGIN_PATH || new URL('../plugins/tasks/tr
 const source = fs.readFileSync(pluginPath, 'utf8');
 const plugin = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 globalThis.utils = { json: { clone: value => structuredClone(value) } };
+const h35Model = 'v3.5-20261108';
 const versions = ['v3.1-20260211', 'v3.0-20250812', 'v2.5-20250123', 'P1-20260311', 'P2-20260801'];
+const allModels = [h35Model, ...versions];
 const baseFields = ['a_untextured_model_count', 'b_textured_model_count'];
 const textureFields = [...baseFields, 'c_hd_texture_count', 'd_texture_8k_count'];
-const hFields = [...textureFields, 'f_quad_count', 'e_ultra_geometry_count', 'g_low_poly_count', 'h_parts_count'];
+const h35Fields = [...textureFields, 'e_ultra_geometry_count', 'h_parts_count'];
+const hFields = [...h35Fields, 'f_quad_count', 'g_low_poly_count'];
 const fieldsByModel = {
+  'v3.5-20261108': h35Fields,
   'v3.1-20260211': hFields,
   'v3.0-20250812': hFields,
   'v2.5-20250123': baseFields,
@@ -31,8 +35,8 @@ function context(model, options = {}) {
 }
 
 test('official models resolve independently and expose only their applicable prices', () => {
-  assert.deepEqual(plugin.meta.models, ['tripo', ...versions]);
-  for (const model of versions) {
+  assert.deepEqual(plugin.meta.models, ['tripo', ...allModels]);
+  for (const model of allModels) {
     const body = { model, prompt: 'a wooden chair', texture: false, pbr: false };
     const original = structuredClone(body);
     const intent = decode(body);
@@ -62,7 +66,7 @@ test('default model and PBR texture defaults preserve the upstream request seman
 });
 
 test('HD and 8K upgrades each add to one textured base price without adding each other', () => {
-  for (const model of [versions[0], versions[1], versions[3], versions[4]]) {
+  for (const model of [h35Model, versions[0], versions[1], versions[3], versions[4]]) {
     assert.deepEqual(plugin.extractUsage(context(model, { texture_quality: 'detailed' })), facts(model, ['b_textured_model_count', 'c_hd_texture_count']));
     assert.deepEqual(plugin.extractUsage(context(model, { texture_quality: 'extreme' })), facts(model, ['b_textured_model_count', 'd_texture_8k_count']));
     assert.deepEqual(plugin.extractUsage(context(model, { texture_quality: 'extreme', texture: false, pbr: false })), facts(model, ['a_untextured_model_count']));
@@ -78,6 +82,8 @@ test('geometry options bill only effective features for the selected model', () 
   assert.deepEqual(plugin.extractUsage(context(versions[2], { quad: true, geometry_quality: 'detailed', texture_quality: 'extreme' })), facts(versions[2], ['b_textured_model_count']));
   assert.deepEqual(plugin.extractUsage(context(versions[3], { quad: true, smart_low_poly: true, geometry_quality: 'detailed' })), facts(versions[3], ['b_textured_model_count']));
   assert.deepEqual(plugin.extractUsage(context(versions[4], { quad: true })), facts(versions[4], ['b_textured_model_count', 'f_quad_count']));
+  assert.deepEqual(plugin.extractUsage(context(h35Model, { geometry_quality: 'detailed', quad: true, smart_low_poly: true, upscale: true })), facts(h35Model, ['b_textured_model_count', 'e_ultra_geometry_count']));
+  assert.deepEqual(plugin.extractUsage(context(h35Model, { texture: false, pbr: false, generate_parts: true, smart_low_poly: true, quad: true })), facts(h35Model, ['a_untextured_model_count', 'h_parts_count']));
 });
 
 test('a model price configuration can reproduce separate H, P1 and P2 base prices', () => {
@@ -115,7 +121,7 @@ test('unconfigured model identities and malformed billing options are rejected b
   for (const model of ['', null, 3, 'tripo', 'v9', 'P3-20260801', 'toString']) {
     assert.throws(() => decode({ prompt: 'a chair', model }), /model is not supported/);
   }
-  for (const key of ['texture', 'pbr', 'quad', 'smart_low_poly', 'generate_parts']) {
+  for (const key of ['texture', 'pbr', 'quad', 'smart_low_poly', 'generate_parts', 'upscale']) {
     for (const value of ['false', 0, null]) {
       assert.throws(() => decode({ model: versions[0], prompt: 'a chair', [key]: value }), /must be a boolean/);
       assert.throws(() => plugin.extractUsage(context(versions[0], { [key]: value })), /must be a boolean/);
@@ -123,8 +129,9 @@ test('unconfigured model identities and malformed billing options are rejected b
   }
   assert.throws(() => decode({ prompt: 'a chair', texture_quality: 'invalid' }), /texture quality/);
   assert.throws(() => decode({ prompt: 'a chair', geometry_quality: 'invalid' }), /geometry quality/);
-  assert.throws(() => decode({ prompt: 'a chair', texture_quality: 'fast' }), /texture_version/);
+  assert.throws(() => decode({ prompt: 'a chair', texture_quality: 'fast', texture_version: 'v2.5-20250123' }), /texture_version/);
   assert.throws(() => decode({ prompt: 'a chair', generate_parts: true }), /texture=false and pbr=false/);
+  assert.throws(() => decode({ model: h35Model, prompt: 'a chair', generate_parts: true }), /texture=false and pbr=false/);
 });
 
 test('completion preserves the reservation on invalid state and does not emit usage on failure', () => {
@@ -159,6 +166,10 @@ test('other task routes and existing tripo task settlement retain the legacy con
   const oldTextUsage = plugin.extractUsage({ model: 'tripo', action: 'text-to-model', requestBody: { prompt: 'a chair' } });
   const oldTextCompleted = plugin.extractUsageOnComplete({ model: 'tripo', action: 'text-to-model', state: oldTextUsage }, { status: 'SUCCESS' });
   assert.deepEqual({ ...oldTextUsage, ...oldTextCompleted }, oldTextUsage);
+  const legacyH35 = plugin.extractUsage({ model: 'tripo', action: 'image-to-model', requestBody: { model: h35Model, input: 'https://example.com/image.png', texture: false, pbr: false, generate_parts: true, quad: true, smart_low_poly: true } });
+  assert.equal(legacyH35.i_parts, 1);
+  assert.equal(legacyH35.g_quad, 0);
+  assert.equal(legacyH35.h_low_poly, 0);
   assert.equal(plugin.extractUsage({ model: versions[0], action: 'text-to-model', usagePurpose: 'billing_ratios', requestBody: {} }), null);
 });
 
@@ -168,8 +179,29 @@ const generationInputs = {
   'multiview-to-model': { inputs: [{ front: 'https://example.com/front.png' }, { left: 'https://example.com/left.png' }] },
 };
 
-test('all five models route and settle each generation method under the same official model identity', () => {
-  for (const model of versions) {
+test('H3.5 fast texture preserves default and compatible versions through submission and billing', () => {
+  for (const [action, input] of Object.entries(generationInputs)) {
+    for (const options of [{}, { texture_version: 'v3.0-20250812' }, { texture_version: 'v3.5-20260815' }]) {
+      const body = { model: h35Model, ...input, texture_quality: 'fast', ...options };
+      const original = structuredClone(body);
+      const intent = decode(body, 'generation/' + action);
+      const ctx = { ...intent, upstreamModel: h35Model, baseUrl: 'https://openapi.tripo3d.com/v3', authHeader: 'Bearer fixture' };
+      assert.deepEqual(plugin.buildSubmitRequest(ctx).body, original);
+      const expected = facts(h35Model, ['b_textured_model_count'], action);
+      assert.deepEqual(plugin.extractUsage(ctx), expected);
+      const submitted = plugin.parseSubmitResponse(ctx, { body: { code: 0, data: { task_id: 'task_fixture' } } });
+      assert.deepEqual(submitted.state, expected);
+      assert.deepEqual(plugin.extractUsageOnComplete({ ...ctx, state: submitted.state }, { status: 'SUCCESS' }), expected);
+      assert.deepEqual(body, original);
+    }
+    for (const texture_version of ['v2.5-20250123', 'v9', '', null, 3]) {
+      assert.throws(() => decode({ model: h35Model, ...input, texture_quality: 'fast', texture_version }, 'generation/' + action), /texture_version/);
+    }
+  }
+});
+
+test('all six models route and settle each generation method under the same official model identity', () => {
+  for (const model of allModels) {
     const profile = plugin.meta.usageProfiles.find(profile => profile.models.includes(model));
     assert.deepEqual(profile.schema.task_type.enum, Object.keys(generationInputs));
     assert.deepEqual([...new Set(profile.examples.map(example => example.facts.task_type))].sort(), Object.keys(generationInputs).sort());

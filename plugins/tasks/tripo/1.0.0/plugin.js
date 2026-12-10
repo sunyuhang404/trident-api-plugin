@@ -322,7 +322,7 @@ const USAGE_EXAMPLES = [
 
 // 3D generation models use their official identities for channel selection and pricing.
 const MODEL_GENERATION_MODELS = [
-  "v3.1-20260211", "v3.0-20250812", "v2.5-20250123", "P1-20260311", "P2-20260801",
+  "v3.5-20261108", "v3.1-20260211", "v3.0-20250812", "v2.5-20250123", "P1-20260311", "P2-20260801",
 ];
 const DEFAULT_MODEL_GENERATION_MODEL = "v3.1-20260211";
 
@@ -364,22 +364,25 @@ const MODEL_GENERATION_QUAD_SCHEMA = {
     description: { en: "Quad mesh add-on unit price", zh: "四边面网格附加单价" },
   },
 };
-const H_MODEL_GENERATION_SCHEMA = Object.assign({}, MODEL_GENERATION_TEXTURE_SCHEMA, MODEL_GENERATION_QUAD_SCHEMA, {
+const MODEL_GENERATION_H35_SCHEMA = Object.assign({}, MODEL_GENERATION_TEXTURE_SCHEMA, {
   e_ultra_geometry_count: {
     type: "number", unit: "count", unitLabel: { en: "option", zh: "项" },
     description: { en: "Ultra geometry add-on unit price", zh: "超清几何精度附加单价" },
-  },
-  g_low_poly_count: {
-    type: "number", unit: "count", unitLabel: { en: "option", zh: "项" },
-    description: { en: "Smart low poly add-on unit price", zh: "智能低模附加单价" },
   },
   h_parts_count: {
     type: "number", unit: "count", unitLabel: { en: "option", zh: "项" },
     description: { en: "Part generation add-on unit price", zh: "分部件生成附加单价" },
   },
 });
+const H_MODEL_GENERATION_SCHEMA = Object.assign({}, MODEL_GENERATION_H35_SCHEMA, MODEL_GENERATION_QUAD_SCHEMA, {
+  g_low_poly_count: {
+    type: "number", unit: "count", unitLabel: { en: "option", zh: "项" },
+    description: { en: "Smart low poly add-on unit price", zh: "智能低模附加单价" },
+  },
+});
 const P2_MODEL_GENERATION_SCHEMA = Object.assign({}, MODEL_GENERATION_TEXTURE_SCHEMA, MODEL_GENERATION_QUAD_SCHEMA);
 const MODEL_GENERATION_SCHEMAS = {
+  "v3.5-20261108": MODEL_GENERATION_H35_SCHEMA,
   "v3.1-20260211": H_MODEL_GENERATION_SCHEMA,
   "v3.0-20250812": H_MODEL_GENERATION_SCHEMA,
   "v2.5-20250123": MODEL_GENERATION_BASE_SCHEMA,
@@ -445,12 +448,12 @@ export const meta = {
     en: "Tripo 3D generation through the Tripo OpenAPI v3",
     zh: "通过 Tripo OpenAPI v3 生成三维模型",
   },
-  version: "1.0.14",
+  version: "1.0.15",
   author: { name: "sunyuhang404", url: "https://github.com/sunyuhang404/trident-api-plugin" },
   website: "https://github.com/sunyuhang404/trident-api-plugin",
   baseUrl: "https://openapi.tripo3d.com/v3",
   allowedHosts: ["cdn.tripo3d.ai"],
-  models: ["tripo", "v3.1-20260211", "v3.0-20250812", "v2.5-20250123", "P1-20260311", "P2-20260801"],
+  models: ["tripo", "v3.5-20261108", "v3.1-20260211", "v3.0-20250812", "v2.5-20250123", "P1-20260311", "P2-20260801"],
   fetchMode: "per_task",
   auth: "api_key",
   upstreams: ["vendor", "new_api"],
@@ -483,6 +486,17 @@ export const meta = {
   usageExamples: USAGE_EXAMPLES,
   usageProfiles: [
     { models: ["tripo"], schema: TRIPO_USAGE_SCHEMA, examples: TRIPO_USAGE_EXAMPLES },
+    {
+      models: ["v3.5-20261108"], schema: MODEL_GENERATION_H35_SCHEMA,
+      examples: [
+        { label: "Text to 3D · No texture", facts: modelGenerationUsage({ texture: false, pbr: false }, "v3.5-20261108", "text-to-model") },
+        { label: "Text to 3D · Standard texture", facts: modelGenerationUsage({}, "v3.5-20261108", "text-to-model") },
+        { label: "Image to 3D · Standard texture", facts: modelGenerationUsage({}, "v3.5-20261108", "image-to-model") },
+        { label: "Multiview to 3D · Standard texture", facts: modelGenerationUsage({}, "v3.5-20261108", "multiview-to-model") },
+        { label: "Text to 3D · HD texture", facts: modelGenerationUsage({ texture_quality: "detailed" }, "v3.5-20261108", "text-to-model") },
+        { label: "Text to 3D · 8K texture", facts: modelGenerationUsage({ texture_quality: "extreme" }, "v3.5-20261108", "text-to-model") },
+      ],
+    },
     {
       models: ["v3.1-20260211", "v3.0-20250812"], schema: H_MODEL_GENERATION_SCHEMA,
       examples: [
@@ -689,7 +703,7 @@ function validateSubmitBody(body, action) {
     if (action !== "text-to-model" && body.model === undefined) throw new Error("A 3D generation model is required.");
     const model = body.model === undefined ? DEFAULT_MODEL_GENERATION_MODEL : body.model;
     if (MODEL_GENERATION_MODELS.indexOf(model) < 0) throw new Error("This 3D generation model is not supported.");
-    for (const key of ["texture", "pbr", "quad", "smart_low_poly", "generate_parts"]) {
+    for (const key of ["texture", "pbr", "quad", "smart_low_poly", "generate_parts", "upscale"]) {
       if (body[key] !== undefined && typeof body[key] !== "boolean") throw new Error(key + " must be a boolean.");
     }
     if (body.texture_quality !== undefined && ["fast", "standard", "detailed", "extreme"].indexOf(body.texture_quality) < 0) {
@@ -698,10 +712,10 @@ function validateSubmitBody(body, action) {
     if (body.geometry_quality !== undefined && ["standard", "detailed"].indexOf(body.geometry_quality) < 0) {
       throw new Error("This geometry quality is not supported.");
     }
-    if (body.texture_quality === "fast" && body.texture_version !== "v3.5-20260815") {
-      throw new Error("Fast texture requires texture_version v3.5-20260815.");
+    if (body.texture_quality === "fast" && body.texture_version !== undefined && ["v3.5-20260815", "v3.0-20250812"].indexOf(body.texture_version) < 0) {
+      throw new Error("Fast texture requires texture_version to be omitted or set to v3.5-20260815 or v3.0-20250812.");
     }
-    const hModel = model === "v3.1-20260211" || model === "v3.0-20250812";
+    const hModel = model === "v3.5-20261108" || model === "v3.1-20260211" || model === "v3.0-20250812";
     if (hModel && body.generate_parts === true && textureEnabled(body, action)) {
       throw new Error("Part generation requires texture=false and pbr=false.");
     }
@@ -953,16 +967,17 @@ function usageFacts(body, action, model) {
     const model = trimmed(record.model) || "v3.1-20260211";
     const pSeries = isPModel(model);
     const hAddon = !pSeries && model !== "v2.5-20250123";
+    const h35 = model === "v3.5-20261108";
     const quality = trimmed(record.texture_quality) || "standard";
-    const parts = hAddon && record.generate_parts === true && record.smart_low_poly !== true;
+    const parts = hAddon && record.generate_parts === true && (h35 || record.smart_low_poly !== true);
     const textured = parts ? false : textureEnabled(record, action);
     if (pSeries) facts.e_p_series = 1;
     if (textured) facts.b_texture = 1;
     if (textured && (pSeries || hAddon) && quality === "detailed") facts.c_texture_hd = 1;
     if (textured && (pSeries || hAddon) && quality === "extreme") facts.d_texture_8k = 1;
     if (hAddon && trimmed(record.geometry_quality) === "detailed") facts.f_geometry = 1;
-    if ((hAddon || model.toUpperCase().indexOf("P2") === 0) && record.quad === true) facts.g_quad = 1;
-    if (hAddon && record.smart_low_poly === true) facts.h_low_poly = 1;
+    if (((hAddon && !h35) || model.toUpperCase().indexOf("P2") === 0) && record.quad === true) facts.g_quad = 1;
+    if (hAddon && !h35 && record.smart_low_poly === true) facts.h_low_poly = 1;
     if (parts) facts.i_parts = 1;
     return facts;
   }

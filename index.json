@@ -16,6 +16,7 @@
       "website": "https://github.com/sunyuhang404/trident-api-plugin",
       "models": [
         "tripo",
+        "v3.5-20261108",
         "v3.1-20260211",
         "v3.0-20250812",
         "v2.5-20250123",
@@ -23,13 +24,13 @@
         "P2-20260801"
       ],
       "baseUrl": "https://openapi.tripo3d.com/v3",
-      "latest": "1.0.14",
+      "latest": "1.0.15",
       "versions": [
         {
-          "version": "1.0.14",
+          "version": "1.0.15",
           "kind": "task",
           "path": "plugins/tasks/tripo/1.0.0/plugin.js",
-          "sha256": "0dc869ff846b06998626ec69af3829f688c186611115d7e2bc56a68fa813b67b",
+          "sha256": "1130892355c467305673589b4d9374751f26819adce1ab6eb507ce6a2a2fdf1e",
           "baseUrl": "https://openapi.tripo3d.com/v3",
           "allowedHosts": [
             "cdn.tripo3d.ai"
