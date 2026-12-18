@@ -2,11 +2,13 @@
 // https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference
 //
 // Prices stay in the console. task_type × resolution is the pricing matrix;
-// seconds is the only billed quantity. Audio on or off is the same price.
+// Output and input video seconds are billed separately. Audio on or off is the same price.
 
 const MODELS = ["happywan", "happywan-prime"];
-const RESOLUTIONS = ["480P", "720P", "1080P"];
-const RATIOS = ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
+const STANDARD_RESOLUTIONS = ["480P", "720P", "1080P"];
+const RESOLUTIONS = STANDARD_RESOLUTIONS.concat(["4K"]);
+const PARAMETER_NAMES = ["resolution", "dynamic_range", "ratio", "duration", "audio", "return_last_frame", "output_format", "watermark", "reference_task_type"];
+const RATIOS = ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "UHD", "DCI"];
 // Exact pixels from the HappyWan ratio table. OpenAI size uses width x height;
 // 1280x720 and 720x1280 are the sizes that match this table.
 const PIXEL_SIZES = {
@@ -28,8 +30,15 @@ const PIXEL_SIZES = {
   "1248x1664": ["1080P", "3:4"],
   "1080x1920": ["1080P", "9:16"],
   "2206x946": ["1080P", "21:9"],
+  "3840x2160": ["4K", "UHD"],
+  "4096x2160": ["4K", "DCI"],
+  "3336x2502": ["4K", "4:3"],
+  "2880x2880": ["4K", "1:1"],
+  "2502x3336": ["4K", "3:4"],
+  "2160x3840": ["4K", "9:16"],
+  "4410x1890": ["4K", "21:9"],
 };
-const TASK_TYPES = ["text_to_video", "first_frame", "last_frame", "first_last_frame", "reference", "edit", "extend"];
+const TASK_TYPES = ["text_to_video", "first_frame", "last_frame", "first_last_frame", "reference", "edit", "extend", "auto"];
 const MEDIA_LIMITS = { first_frame: 1, last_frame: 1, reference_image: 50, reference_video: 10, reference_audio: 10 };
 const FRAME_TYPES = ["first_frame", "last_frame"];
 const REFERENCE_TYPES = ["reference_image", "reference_video", "reference_audio"];
@@ -46,12 +55,14 @@ const TASK_TYPE_LABELS = {
   reference: { en: "Reference to video", zh: "参考生视频" },
   edit: { en: "Video edit", zh: "视频编辑" },
   extend: { en: "Video extend", zh: "视频延长" },
+  auto: { en: "Automatic video task", zh: "自动判定视频任务" },
 };
 
 const RESOLUTION_LABELS = {
   "480P": { en: "480P", zh: "480P" },
   "720P": { en: "720P", zh: "720P" },
   "1080P": { en: "1080P", zh: "1080P" },
+  "4K": { en: "4K", zh: "4K" },
 };
 
 const USAGE_SCHEMA = {
@@ -82,11 +93,12 @@ const USAGE_SCHEMA = {
 const USAGE_EXAMPLES = TASK_TYPES.map(function (taskType) {
   return {
     label: TASK_TYPE_LABELS[taskType].zh + " · 1080P · 5秒",
-    facts: { seconds: 5, input_video_seconds: taskType === "edit" || taskType === "extend" ? 5 : 0, resolution: "1080P", task_type: taskType },
+    facts: { seconds: 5, input_video_seconds: taskType === "edit" || taskType === "extend" || taskType === "auto" ? 5 : 0, resolution: "1080P", task_type: taskType },
   };
 }).concat([
   { label: "文生视频 · 720P · 5秒", facts: { seconds: 5, input_video_seconds: 0, resolution: "720P", task_type: "text_to_video" } },
   { label: "文生视频 · 480P · 5秒", facts: { seconds: 5, input_video_seconds: 0, resolution: "480P", task_type: "text_to_video" } },
+  { label: "文生视频 · 4K · 5秒", facts: { seconds: 5, input_video_seconds: 0, resolution: "4K", task_type: "text_to_video" } },
 ]);
 
 export const meta = {
@@ -98,7 +110,7 @@ export const meta = {
     en: "Alibaba Model Studio HappyWan video generation",
     zh: "阿里云百炼 HappyWan 视频生成",
   },
-  version: "1.0.1",
+  version: "1.0.2",
   author: { name: "sunyuhang404", url: "https://github.com/sunyuhang404/trident-api-plugin" },
   models: MODELS,
   fetchMode: "per_task",
@@ -106,7 +118,18 @@ export const meta = {
   requiredCapabilities: ["duration-auto@1"],
   usageSchema: USAGE_SCHEMA,
   usageExamples: USAGE_EXAMPLES,
-  usageProfiles: [{ models: MODELS, schema: USAGE_SCHEMA, examples: USAGE_EXAMPLES }],
+  usageProfiles: MODELS.map(function (model) {
+    const resolutions = model === "happywan-prime" ? RESOLUTIONS : STANDARD_RESOLUTIONS;
+    const labels = {};
+    for (const resolution of resolutions) labels[resolution] = RESOLUTION_LABELS[resolution];
+    return {
+      models: [model],
+      schema: Object.assign({}, USAGE_SCHEMA, {
+        resolution: Object.assign({}, USAGE_SCHEMA.resolution, { enum: resolutions, enumLabels: labels }),
+      }),
+      examples: USAGE_EXAMPLES.filter(function (example) { return resolutions.includes(example.facts.resolution); }),
+    };
+  }),
   // Official HappyWan paths. The gateway also serves each under /happywan.
   // The unprefixed path is shared with the Bailian plugin; this route only
   // accepts the two HappyWan models.
@@ -159,8 +182,8 @@ function parsePrompt(value, required) {
     return "";
   }
   if (typeof value !== "string") throw new Error("prompt must be a string");
-  if (value.length > MAX_PROMPT) throw new Error("prompt must be at most 25000 characters");
-  return value;
+  // The API truncates overlong prompts; count Unicode characters, not UTF-16 units.
+  return Array.from(value).slice(0, MAX_PROMPT).join("");
 }
 
 function parseDuration(value) {
@@ -187,26 +210,31 @@ function applyVideoSize(parameters, size) {
     return;
   }
   const pixels = text.replace(/×/g, "x").replace(/\*/g, "x").toLowerCase();
-  if (!/^\d+x\d+$/.test(pixels)) throw new Error("size must be 480P, 720P, 1080P, or width x height");
+  if (!/^\d+x\d+$/.test(pixels)) throw new Error("size must be 480P, 720P, 1080P, 4K, or width x height");
   const spec = PIXEL_SIZES[pixels];
   if (!spec) throw new Error("size " + text + " is not a supported HappyWan resolution");
   if (parameters.resolution === undefined) parameters.resolution = spec[0];
   if (parameters.ratio === undefined) parameters.ratio = spec[1];
 }
 
-function normalizeResolution(value) {
+function normalizeResolution(value, model) {
   if (value === undefined || value === null || value === "") return "1080P";
   const text = String(value).trim().toUpperCase();
-  if (!RESOLUTIONS.includes(text)) throw new Error("resolution must be 480P, 720P, or 1080P");
+  if (!RESOLUTIONS.includes(text)) throw new Error("resolution must be 480P, 720P, 1080P, or 4K");
+  if (text === "4K" && model !== "happywan-prime") throw new Error("4K resolution is only supported by happywan-prime");
   return text;
 }
 
-function normalizeRatio(value, taskType) {
+function normalizeRatio(value, taskType, resolution) {
   const ratio = value === undefined || value === null || value === "" ? "adaptive" : String(value).trim();
   if ((taskType === "edit" || taskType === "extend") && ratio !== "adaptive") {
     throw new Error(taskType + " requires ratio adaptive");
   }
   if (!RATIOS.includes(ratio)) throw new Error("ratio must be one of " + RATIOS.join(", "));
+  if ((ratio === "UHD" || ratio === "DCI") && resolution !== "4K") throw new Error("UHD and DCI ratios require 4K resolution");
+  if (resolution === "4K" && ["first_frame", "last_frame", "first_last_frame"].includes(taskType) && ["UHD", "DCI", "16:9"].includes(ratio)) {
+    throw new Error("image-to-video does not support UHD or DCI 4K output");
+  }
   return ratio;
 }
 
@@ -245,9 +273,9 @@ function hasAny(media, types) {
 }
 
 // Official combinations: frames and reference media are mutually exclusive.
-// edit and extend need at least one reference_video. auto is the default and
-// can be classified when the media cannot be edit or extend. A reference
-// video can be reference, edit, or extend, so auto does not pick a price row.
+// edit and extend need at least one reference_video. An automatic request with
+// a reference video cannot be classified locally: keep auto for the vendor and
+// use its own price row, reserving the longest possible input and output.
 function classify(media, declared) {
   const frames = hasAny(media, FRAME_TYPES);
   const references = hasAny(media, REFERENCE_TYPES);
@@ -256,6 +284,9 @@ function classify(media, declared) {
   if (taskType === "edit" || taskType === "extend") {
     if (frames) throw new Error(taskType + " cannot include first_frame or last_frame");
     if (!countOf(media, "reference_video")) throw new Error(taskType + " requires reference_video");
+    if (taskType === "extend" && media.some(function (item) { return item.type !== "reference_video"; })) {
+      throw new Error("extend only supports reference_video media");
+    }
     return taskType;
   }
   if (taskType === "reference") {
@@ -265,7 +296,7 @@ function classify(media, declared) {
   }
   if (taskType !== "auto") throw new Error("reference_task_type must be auto, reference, edit, or extend");
   if (references) {
-    if (countOf(media, "reference_video")) throw new Error("reference_video requires reference_task_type reference, edit, or extend");
+    if (countOf(media, "reference_video")) return "auto";
     return "reference";
   }
   if (countOf(media, "first_frame") && countOf(media, "last_frame")) return "first_last_frame";
@@ -286,7 +317,7 @@ function prepare(body) {
   }
   const parameters = objectValue(body.parameters, "parameters");
   for (const key of Object.keys(parameters)) {
-    if (!["resolution", "ratio", "duration", "audio", "return_last_frame", "output_format", "watermark", "reference_task_type"].includes(key)) {
+    if (!PARAMETER_NAMES.includes(key)) {
       throw new Error("unsupported parameter: " + key);
     }
   }
@@ -303,8 +334,17 @@ function prepare(body) {
   if (!prompt && !media.length) throw new Error("prompt or media is required");
   const duration = parseDuration(parameters.duration);
   if (taskType === "edit" && duration !== -1) throw new Error("edit requires duration -1");
-  const resolution = normalizeResolution(parameters.resolution);
-  const ratio = normalizeRatio(parameters.ratio, taskType);
+  const resolution = normalizeResolution(parameters.resolution, model);
+  const ratio = normalizeRatio(parameters.ratio, taskType, resolution);
+  let dynamicRange = parameters.dynamic_range;
+  if (dynamicRange !== undefined && dynamicRange !== null && dynamicRange !== "") {
+    if (typeof dynamicRange !== "string") throw new Error("dynamic_range must be sdr or hdr");
+    dynamicRange = dynamicRange.trim().toLowerCase();
+    if (dynamicRange !== "sdr" && dynamicRange !== "hdr") throw new Error("dynamic_range must be sdr or hdr");
+    if (dynamicRange === "hdr" && resolution !== "4K") throw new Error("HDR dynamic range requires 4K resolution");
+  } else {
+    dynamicRange = undefined;
+  }
   const audio = booleanParameter(parameters.audio, "audio");
   const returnLastFrame = booleanParameter(parameters.return_last_frame, "return_last_frame");
   const watermark = booleanParameter(parameters.watermark, "watermark");
@@ -315,6 +355,7 @@ function prepare(body) {
   } else {
     outputFormat = undefined;
   }
+  if (resolution === "4K" && outputFormat === "mov") throw new Error("4K resolution only supports mp4 output_format");
   const sentInput = {};
   if (prompt) sentInput.prompt = prompt;
   if (media.length) sentInput.media = media;
@@ -322,8 +363,9 @@ function prepare(body) {
     resolution: resolution,
     ratio: ratio,
     duration: duration,
-    reference_task_type: taskType === "reference" || taskType === "edit" || taskType === "extend" ? taskType : "auto",
+    reference_task_type: declared || "auto",
   };
+  if (dynamicRange !== undefined) sentParameters.dynamic_range = dynamicRange;
   if (audio !== undefined) sentParameters.audio = audio;
   if (returnLastFrame !== undefined) sentParameters.return_last_frame = returnLastFrame;
   if (watermark !== undefined) sentParameters.watermark = watermark;
@@ -347,6 +389,7 @@ function positiveNumber(value) {
 
 function resolutionFromUsage(usage) {
   const sr = Number(usage && usage.SR);
+  if (sr === 2160) return "4K";
   if (sr === 480 || sr === 720 || sr === 1080) return sr + "P";
   const text = trimmed(usage && usage.resolution).toUpperCase();
   return RESOLUTIONS.includes(text) ? text : "";
@@ -355,11 +398,11 @@ function resolutionFromUsage(usage) {
 function vendorFromProtocol(model, req) {
   if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
   const metadata = req.metadata === undefined ? {} : objectValue(req.metadata, "metadata");
-  const input = {};
+  const input = Object.assign({}, objectValue(metadata.input, "metadata.input"), objectValue(req.input, "input"));
   if (req.prompt !== undefined) input.prompt = req.prompt;
-  if (metadata.media !== undefined) {
-    input.media = metadata.media;
-  } else {
+  if (req.media !== undefined) input.media = req.media;
+  else if (metadata.media !== undefined) input.media = metadata.media;
+  if (input.media === undefined) {
     if (req.input_reference && (req.image || req.images)) throw new Error("use either input_reference or images");
     const images = [];
     if (trimmed(req.input_reference)) images.push(trimmed(req.input_reference));
@@ -374,19 +417,13 @@ function vendorFromProtocol(model, req) {
     if (images.length === 2) media.push({ type: "last_frame", url: images[1] });
     if (media.length) input.media = media;
   }
-  const parameters = {};
-  if (req.resolution !== undefined) parameters.resolution = req.resolution;
-  else if (metadata.resolution !== undefined) parameters.resolution = metadata.resolution;
-  if (req.ratio !== undefined) parameters.ratio = req.ratio;
-  else if (metadata.ratio !== undefined) parameters.ratio = metadata.ratio;
+  const parameters = Object.assign({}, objectValue(metadata.parameters, "metadata.parameters"), objectValue(req.parameters, "parameters"));
+  for (const name of PARAMETER_NAMES) {
+    if (req[name] !== undefined) parameters[name] = req[name];
+    else if (parameters[name] === undefined && metadata[name] !== undefined) parameters[name] = metadata[name];
+  }
+  if (req.seconds !== undefined) parameters.duration = req.seconds;
   applyVideoSize(parameters, req.size);
-  const duration = req.seconds !== undefined ? req.seconds : req.duration !== undefined ? req.duration : metadata.duration;
-  if (duration !== undefined) parameters.duration = duration;
-  if (metadata.reference_task_type !== undefined) parameters.reference_task_type = metadata.reference_task_type;
-  if (metadata.audio !== undefined) parameters.audio = metadata.audio;
-  if (metadata.return_last_frame !== undefined) parameters.return_last_frame = metadata.return_last_frame;
-  if (metadata.output_format !== undefined) parameters.output_format = metadata.output_format;
-  if (metadata.watermark !== undefined) parameters.watermark = metadata.watermark;
   return { model: model, input: input, parameters: parameters };
 }
 
@@ -436,9 +473,9 @@ export const native = {
 
 export function buildSubmitRequest(ctx) {
   const req = ctx.requestBody || {};
-  const prepared = prepare(req.vendorBody || req);
+  const request = req.vendorBody || req;
+  const prepared = prepare(Object.assign({}, request, { model: ctx.upstreamModel || request.model }));
   const body = prepared.vendorBody;
-  body.model = ctx.upstreamModel || body.model;
   const headers = {
     Authorization: "Bearer " + ctx.apiKey,
     "Content-Type": "application/json",
@@ -478,7 +515,7 @@ function nonNegativeNumber(value) {
 export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
   const prepared = prepare(req.vendorBody || req);
-  const seconds = reserveSeconds(prepared.duration);
+  const seconds = prepared.taskType === "auto" ? MAX_DURATION : reserveSeconds(prepared.duration);
   if (ctx.usagePurpose === "billing_ratios") return { seconds: seconds };
   return {
     seconds: seconds,
@@ -533,10 +570,11 @@ export function buildContentRequest(ctx) {
 export function extractUsageOnComplete(task, taskResult, body) {
   if (outputOf(body).task_status !== "SUCCEEDED") return {};
   const usage = body && body.usage && typeof body.usage === "object" ? body.usage : {};
-  const seconds = positiveNumber(usage.output_video_duration) || positiveNumber(usage.duration);
+  const inputSeconds = nonNegativeNumber(usage.input_video_duration);
+  // duration includes input video: never charge it again as output seconds.
+  const seconds = positiveNumber(usage.output_video_duration) || Math.max(0, positiveNumber(usage.duration) - (inputSeconds || 0));
   const facts = {};
   if (seconds) facts.seconds = seconds;
-  const inputSeconds = nonNegativeNumber(usage.input_video_duration);
   facts.input_video_seconds = inputSeconds === null ? 0 : inputSeconds;
   const resolution = resolutionFromUsage(usage);
   if (resolution) facts.resolution = resolution;
@@ -557,15 +595,23 @@ export const protocols = {
           if (values.length > 1) throw new Error(name + " must be provided once");
           req[name] = values[0];
         }
-        if (req.metadata !== undefined) {
+        for (const name of ["metadata", "input", "parameters", "media", "images"]) {
+          if (req[name] === undefined) continue;
+          const array = name === "media" || name === "images";
+          const expected = array ? "array" : "object";
           let parsed;
           try {
-            parsed = JSON.parse(req.metadata);
+            parsed = JSON.parse(req[name]);
           } catch (e) {
-            throw new Error("metadata must be a JSON object string");
+            throw new Error(name + " must be a JSON " + expected + " string");
           }
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
-          req.metadata = parsed;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) !== array) throw new Error(name + " must be a JSON " + expected + " string");
+          req[name] = parsed;
+        }
+        for (const name of ["audio", "return_last_frame", "watermark"]) {
+          if (req[name] === undefined) continue;
+          if (req[name] !== "true" && req[name] !== "false") throw new Error(name + " must be a boolean");
+          req[name] = req[name] === "true";
         }
         if (req.seconds !== undefined) req.seconds = Number(req.seconds);
       }

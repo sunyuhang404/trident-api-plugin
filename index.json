@@ -86,13 +86,13 @@
       },
       "website": "https://github.com/sunyuhang404/trident-api-plugin",
       "models": ["happywan", "happywan-prime"],
-      "latest": "1.0.1",
+      "latest": "1.0.2",
       "versions": [
         {
-          "version": "1.0.1",
+          "version": "1.0.2",
           "kind": "task",
           "path": "plugins/tasks/happywan/1.0.0/plugin.js",
-          "sha256": "a1369081262f14de7a49174e7917e6b95403e7f8ef5d76471ce26a92cd1e2e90"
+          "sha256": "75185ebbeacf07f3c6e6acdb854d96c732e13253a80854ae337daac3ff754610"
         }
       ]
     },
