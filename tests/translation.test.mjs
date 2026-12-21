@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import test from 'node:test';
+
+const pluginPath = new URL('../plugins/tasks/translation/0.1.0/plugin.js', import.meta.url);
+const bytes = fs.readFileSync(pluginPath);
+const plugin = await import('data:text/javascript;base64,' + bytes.toString('base64'));
+const project = 'test-project';
+const parent = 'projects/' + project + '/locations/us-central1';
+const operationName = parent + '/operations/op-1';
+const config = {
+  project,
+  allowResourceManagement: true,
+  allowPaidAsync: true,
+  allowOperationCancellation: true,
+  storagePrefixes: ['gs://documents/'],
+  outputCharacterReservation: 30000,
+  batchSourceCharacterReservation: 100000,
+  documentPageReservation: 300,
+  documentCharacterReservation: 100000,
+  batchPageReservation: 1000,
+  trainingHourReservation: 12,
+};
+
+function textRequest(extra = {}) {
+  return {
+    method: 'v3.projects.locations.translateText',
+    params: { parent },
+    body: { contents: ['Hello'], targetLanguageCode: 'zh-CN', ...extra },
+  };
+}
+
+function context(envelope, overrides = {}) {
+  const intent = plugin.native.invoke({ body: { kind: 'json', value: envelope } });
+  return {
+    model: intent.model,
+    upstreamModel: intent.model,
+    requestBody: intent.requestBody,
+    action: intent.action,
+    publicTaskId: 'gateway-task-1',
+    baseUrl: 'https://translation.googleapis.com',
+    auth: { authHeader: 'Bearer fake-test-token', projectId: project },
+    authHeader: 'Bearer fake-test-token',
+    config,
+    ...overrides,
+  };
+}
+
+function submit(envelope, body, overrides) {
+  const ctx = context(envelope, overrides);
+  const descriptor = plugin.buildSubmitRequest(ctx);
+  const facts = plugin.extractUsage(ctx);
+  const parsed = plugin.parseSubmitResponse(ctx, { statusCode: 200, headers: {}, body });
+  const query = { ...ctx, taskId: parsed.taskId, state: parsed.state };
+  return { ctx, descriptor, facts, parsed, query };
+}
+
+function requestFor(method) {
+  const params = {};
+  const query = {};
+  for (const [name, schema] of Object.entries(method.parameters)) {
+    if (schema.location === 'path') {
+      params[name] = schema.pattern.replace(/^\^|\$$/g, '').replace(/\[\^\/\]\+/g, 'id').replace('projects/id', 'projects/' + project).replace('locations/id', 'locations/us-central1');
+    } else if (schema.required) {
+      query[name] = schema.repeated ? ['Hello'] : name === 'target' ? 'zh-CN' : 'value';
+    }
+  }
+  let body = {};
+  const action = method.id.split('.').at(-1);
+  if (action === 'translateText') body = { contents: ['Hello'], targetLanguageCode: 'zh-CN' };
+  if (action === 'detectLanguage') body = { content: 'Hello' };
+  if (action === 'romanizeText') body = { contents: ['こんにちは'] };
+  if (action === 'adaptiveMtTranslate') body = { content: ['Hello'], dataset: parent + '/adaptiveMtDatasets/dataset-1' };
+  if (action === 'refineText') body = { refinementEntries: [{ sourceText: 'Hello', originalTranslation: '你好' }] };
+  if (action === 'translateDocument') body = { documentInputConfig: { mimeType: 'application/pdf', gcsSource: { inputUri: 'gs://documents/test.pdf' } } };
+  if (action === 'batchTranslateText' || action === 'batchTranslateDocument') body = {
+    targetLanguageCodes: ['zh-CN', 'ja'],
+    inputConfigs: [{ mimeType: action === 'batchTranslateText' ? 'text/plain' : 'application/pdf', gcsSource: { inputUri: 'gs://documents/test.pdf' } }],
+  };
+  if (method.id.includes('.models.create')) body = { dataset: parent + '/datasets/dataset-1', displayName: 'Model' };
+  if (method.id.startsWith('v2.') && method.method === 'POST') body = { q: ['Hello'], target: 'zh-CN' };
+  const envelope = { method: method.id, params, query };
+  if (method.request) envelope.body = body;
+  return envelope;
+}
+
+function operation(extra = {}) {
+  return { name: operationName, ...extra };
+}
+
+function batchRequest(action = 'batchTranslateText', extra = {}) {
+  return {
+    method: 'v3.projects.locations.' + action,
+    params: { parent },
+    body: { targetLanguageCodes: ['zh-CN', 'ja'], inputConfigs: [{ mimeType: 'text/plain', gcsSource: { inputUri: 'gs://documents/input.tsv' } }], ...extra },
+  };
+}
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object') {
+    for (const member of Object.values(value)) deepFreeze(member);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+test('marketplace files publish the exact LF source and matching release metadata', () => {
+  assert.equal(bytes.includes(13), false);
+  assert.equal(bytes.subarray(0, 3).toString('hex') === 'efbbbf', false);
+  const index = JSON.parse(fs.readFileSync(new URL('../index.json', import.meta.url), 'utf8'));
+  const entry = index.plugins.find(item => item.key === 'translation');
+  assert.ok(entry);
+  assert.equal(entry.latest, plugin.meta.version);
+  assert.deepEqual(entry.models, plugin.meta.models);
+  const release = entry.versions.find(item => item.version === plugin.meta.version);
+  assert.equal(release.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(release.path, 'plugins/tasks/translation/0.1.0/plugin.js');
+  for (const document of [release.readme, release.changelog, release.readme.translations['zh-CN'], release.changelog.translations['zh-CN']]) {
+    const data = fs.readFileSync(new URL('../' + document.path, import.meta.url));
+    assert.equal(data.includes(13), false);
+    assert.equal(document.sha256, crypto.createHash('sha256').update(data).digest('hex'));
+  }
+});
+
+test('all 77 official methods route to their own version, verb, path and body shape', () => {
+  assert.equal(new Set(plugin.API_METHODS.map(method => method.id)).size, 77);
+  assert.deepEqual(['v3', 'v3beta1', 'v2'].map(version => plugin.API_METHODS.filter(method => method.id.startsWith(version + '.')).length), [51, 21, 5]);
+  for (const method of plugin.API_METHODS) {
+    const envelope = requestFor(method);
+    const ctx = context(envelope);
+    const request = plugin.buildSubmitRequest(ctx);
+    const expectedPath = method.path.replace(/\{\+?(\w+)\}/g, (_, key) => envelope.params[key].split('/').map(encodeURIComponent).join('/'));
+    const suffix = Object.keys(envelope.query).length ? '?' + Object.entries(envelope.query).flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).map(item => encodeURIComponent(key) + '=' + encodeURIComponent(item))).join('&') : '';
+    assert.equal(request.url, 'https://translation.googleapis.com/' + expectedPath + suffix, method.id);
+    assert.equal(request.method, method.method, method.id);
+    assert.equal(Object.hasOwn(request, 'body'), method.request, method.id);
+    if (method.request) assert.deepEqual(request.body, envelope.body, method.id);
+    assert.equal(request.headers.Authorization, 'Bearer fake-test-token', method.id);
+    assert.equal(ctx.model, 'google-translation', method.id);
+    assert.equal(request.model, undefined, method.id);
+    assert.equal(request.rewriteModel, undefined, method.id);
+  }
+  const catalogue = plugin.native.methods();
+  assert.equal(catalogue.compatibility, 'invoke-wrapper');
+  assert.equal(catalogue.host_upgrade_required, true);
+  assert.equal(plugin.meta.auth.type, 'oauth2_jwt');
+  assert.deepEqual(plugin.meta.routes.map(route => route.type), ['submit', 'query', 'read']);
+});
+
+test('sync NMT counts Unicode codepoints once and preserves zero, false and Google model fields', () => {
+  const model = parent + '/models/general/nmt';
+  const body = { translations: [{ translatedText: '你好' }, { translatedText: '再见' }], glossaryTranslations: [{ translatedText: '您好' }, { translatedText: '再见' }] };
+  const input = textRequest({ contents: ['A😀中', 'e\u0301 '], model, transliterationConfig: { enableTransliteration: false }, optionalZero: 0 });
+  deepFreeze(input);
+  const sent = submit(input, body);
+  assert.equal(sent.facts.nmt_characters, 6);
+  assert.equal(sent.facts.llm_input_characters, 0);
+  assert.equal(sent.descriptor.body.model, model);
+  assert.equal(sent.descriptor.body.optionalZero, 0);
+  assert.equal(sent.descriptor.body.transliterationConfig.enableTransliteration, false);
+  assert.equal(sent.parsed.immediate.status, 'SUCCESS');
+  assert.equal(sent.parsed.taskId, 'gateway-task-1');
+  const completed = plugin.extractUsageOnComplete(sent.query, sent.parsed.immediate, sent.parsed.taskData);
+  assert.equal(completed.nmt_characters, 6);
+  assert.deepEqual(plugin.native.invoked({}, { task_id: 'public-id', status: 'SUCCESS', data: sent.parsed.taskData }).data, body);
+  assert.equal(Object.hasOwn(plugin.native.invoked({}, { task_id: 'public-id', status: 'SUCCESS', data: sent.parsed.taskData }), 'error'), false);
+  assert.deepEqual(plugin.native.task({}, { task_id: 'public-id', status: 'SUCCESS', data: body }).data, body);
+  assert.equal(plugin.extractUsage({ ...sent.ctx, usagePurpose: 'billing_ratios' }), null);
+});
+
+test('LLM and adaptive output facts use the completed payload, not a client estimate or glossary duplicates', () => {
+  const cases = [
+    [textRequest({ contents: ['hello'], model: parent + '/models/general/translation-llm' }), 'llm_input_characters', 'llm_output_characters'],
+    [{ method: 'v3.projects.locations.adaptiveMtTranslate', params: { parent }, body: { content: ['hello'], dataset: parent + '/adaptiveMtDatasets/d' } }, 'adaptive_input_characters', 'adaptive_output_characters'],
+  ];
+  for (const [envelope, input, output] of cases) {
+    const body = { translations: [{ translatedText: '你好😀' }], glossaryTranslations: [{ translatedText: '您好😀' }] };
+    const sent = submit(envelope, body);
+    assert.equal(sent.facts[input], 5);
+    assert.equal(sent.facts[output], 30000);
+    const usage = plugin.extractUsageOnComplete(sent.query, sent.parsed.immediate, sent.parsed.taskData);
+    assert.equal(usage[output], 3);
+    assert.equal(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, { translations: [] })[output], undefined);
+    assert.equal(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, { translations: [{ translatedText: '' }] })[output], 0);
+  }
+});
+
+test('detection, romanization, refinement and custom models expose separate billing subjects', () => {
+  const cases = [
+    [{ method: 'v3.projects.locations.detectLanguage', params: { parent }, body: { content: '中😀' } }, { languages: [{ languageCode: 'zh' }] }, 'nmt_characters', 2],
+    [{ method: 'v3.projects.locations.romanizeText', params: { parent }, body: { contents: ['中文'] } }, { romanizations: [{ romanizedText: 'zhong wen' }] }, 'romanization_characters', 2],
+    [textRequest({ model: parent + '/models/model-id' }), { translations: [{ translatedText: '你好' }] }, 'automl_characters', 5],
+  ];
+  for (const [envelope, body, field, expected] of cases) assert.equal(submit(envelope, body).facts[field], expected);
+  const sent = submit({ method: 'v3.projects.locations.refineText', params: { parent }, body: { refinementEntries: [{ sourceText: 'Hi😀', originalTranslation: '你好' }] } }, { refinedTranslations: ['您好😀'] });
+  assert.equal(sent.facts.refinement_input_characters, 5);
+  assert.equal(plugin.extractUsageOnComplete(sent.query, sent.parsed.immediate, sent.parsed.taskData).refinement_output_characters, 3);
+});
+
+test('v2 supports GET repeated query values and POST JSON without inventing a v3 resource path', () => {
+  const get = context({ method: 'v2.translations.list', query: { q: ['A B', '中😀'], target: 'ja', format: 'text' } });
+  assert.equal(plugin.buildSubmitRequest(get).url, 'https://translation.googleapis.com/language/translate/v2?q=A%20B&q=%E4%B8%AD%F0%9F%98%80&target=ja&format=text');
+  assert.equal(plugin.extractUsage(get).nmt_characters, 5);
+  const post = context({ method: 'v2.detections.detect', body: { q: ['Hello'] } });
+  assert.equal(plugin.buildSubmitRequest(post).method, 'POST');
+  assert.equal(plugin.extractUsage(post).nmt_characters, 5);
+  assert.equal(plugin.extractUsage(context({ method: 'v2.translations.translate', body: { q: ['a'.repeat(50000)], target: 'ja' } })).nmt_characters, 50000);
+  assert.throws(() => plugin.extractUsage(context({ method: 'v2.translations.translate', body: { q: ['😀'.repeat(25001)], target: 'ja' } })), /100000 UTF-8 bytes/);
+  const list = plugin.buildSubmitRequest(context({ method: 'v2.languages.list', query: { target: 'zh-CN' } }));
+  assert.equal(Object.hasOwn(list, 'body'), false);
+});
+
+test('resource mutation, empty-body cancellation, delete and wait stay distinct HTTP operations', () => {
+  const cases = [
+    ['v3.projects.locations.operations.cancel', 'POST', {}, ':cancel'],
+    ['v3.projects.locations.operations.delete', 'DELETE', undefined, ''],
+    ['v3.projects.locations.operations.wait', 'POST', { timeout: '10s' }, ':wait'],
+  ];
+  for (const [method, verb, body, suffix] of cases) {
+    const envelope = { method, params: { name: operationName } };
+    if (body) envelope.body = body;
+    const sent = submit(envelope, method.endsWith('.wait') ? operation() : {});
+    assert.equal(sent.descriptor.method, verb);
+    assert.equal(sent.descriptor.url, 'https://translation.googleapis.com/v3/' + operationName + suffix);
+    assert.equal(sent.parsed.immediate.status, 'SUCCESS');
+    assert.ok(Object.values(sent.facts).every(value => value === 0));
+  }
+  const get = submit({ method: 'v3.projects.locations.operations.get', params: { name: operationName } }, operation({ done: false }));
+  assert.equal(get.parsed.immediate.status, 'SUCCESS', 'An operation read is a successful snapshot, not a second billable job');
+});
+
+test('tracked operations preserve Google names, poll the correct version, and accept raw host snapshots', () => {
+  const envelope = { ...batchRequest(), method: 'v3beta1.projects.locations.batchTranslateText' };
+  const sent = submit(envelope, operation());
+  assert.equal(sent.parsed.immediate, undefined);
+  assert.equal(sent.parsed.taskId, operationName);
+  assert.equal(plugin.buildQueryRequest(sent.query).url, 'https://translation.googleapis.com/v3beta1/' + operationName);
+  assert.equal(plugin.parseTaskResult(sent.query, operation()).status, 'IN_PROGRESS');
+  const body = operation({ done: true, response: { translatedCharacters: '1234' } });
+  assert.equal(plugin.parseTaskResult(sent.query, body).status, 'SUCCESS');
+  const view = plugin.native.task({}, { task_id: 'public-task', status: 'SUCCESS', data: body });
+  assert.equal(view.task_id, 'public-task');
+  assert.equal(view.data.name, operationName);
+  assert.equal(view.data.response.translatedCharacters, '1234');
+  assert.equal(plugin.parseTaskResult(sent.query, {}).status, 'UNKNOWN');
+  assert.equal(plugin.parseTaskResult(sent.query, operation({ done: 'true' })).status, 'UNKNOWN');
+  assert.equal(plugin.parseTaskResult(sent.query, operation({ done: true })).status, 'UNKNOWN');
+  assert.equal(plugin.parseTaskResult(sent.query, operation({ name: parent + '/operations/different' })).status, 'UNKNOWN');
+});
+
+test('batch text settles upstream translated characters without multiplying the language count twice', () => {
+  const sent = submit(batchRequest(), operation());
+  assert.equal(sent.facts.nmt_characters, 200000);
+  for (const [value, expected] of [['123', 123], [0, 0], ['0', 0], [2147483647, 2147483647]]) {
+    const body = operation({ done: true, response: { translatedCharacters: value, totalCharacters: '999999' } });
+    assert.deepEqual(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, body), { nmt_characters: expected });
+  }
+  for (const invalid of [-1, 0.5, '1.5', 'NaN', '9007199254740993', Infinity, null]) {
+    assert.deepEqual(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, operation({ done: true, response: { translatedCharacters: invalid } })), {});
+  }
+  assert.deepEqual(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, operation({ done: true, response: {} })), {}, 'Unknown usage preserves the reservation, not a fabricated zero');
+  assert.deepEqual(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, operation({ done: true, response: { '@type': 'type.googleapis.com/google.cloud.translation.v3.BatchTranslateResponse' } })), { nmt_characters: 0 });
+  assert.deepEqual(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, operation({ done: true, response: { '@type': 'type.googleapis.com/google.cloud.translation.v3.Model' } })), {});
+});
+
+test('cancelled and failed batches stay FAILURE while exposing valid nonzero partial-usage facts', () => {
+  const sent = submit(batchRequest(), operation());
+  for (const code of [1, 13]) {
+    const body = operation({ done: true, error: { code, message: code === 1 ? 'Cancelled' : 'Internal failure' }, metadata: { translatedCharacters: '321', totalCharacters: '1000' } });
+    const result = plugin.parseTaskResult(sent.query, body);
+    assert.equal(result.status, 'FAILURE');
+    assert.deepEqual(plugin.extractUsageOnComplete(sent.query, result, body), { nmt_characters: 321 });
+  }
+});
+
+test('documents distinguish XLSX characters from pages and batch billable counters from all text', () => {
+  const spreadsheet = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  for (const [mimeType, field, expected] of [['application/pdf', 'nmt_document_pages', 300], [spreadsheet, 'nmt_characters', 100000]]) {
+    const sent = submit({ method: 'v3.projects.locations.translateDocument', params: { parent }, body: { documentInputConfig: { mimeType, content: 'ZmlsZQ==' } } }, { documentTranslation: { byteStreamOutputs: ['cmVzdWx0'] } });
+    assert.equal(sent.facts[field], expected);
+    assert.deepEqual(plugin.extractUsageOnComplete(sent.query, sent.parsed.immediate, sent.parsed.taskData), {}, 'The sync response supplies no actual page/character count');
+    assert.equal(sent.parsed.taskData.billingEvidence, 'reservation');
+  }
+  const sent = submit(batchRequest('batchTranslateDocument', { inputConfigs: [{ mimeType: 'application/pdf', gcsSource: { inputUri: 'gs://documents/doc.pdf' } }, { mimeType: spreadsheet, gcsSource: { inputUri: 'gs://documents/doc.xlsx' } }] }), operation());
+  assert.equal(sent.facts.nmt_document_pages, 2000);
+  assert.equal(sent.facts.nmt_characters, 200000);
+  const body = operation({ done: true, response: { totalBillablePages: '4', totalBillableCharacters: '80', translatedCharacters: '999999', translatedPages: '10' } });
+  assert.deepEqual(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, body), { nmt_document_pages: 4, nmt_characters: 80 });
+  assert.deepEqual(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, operation({ done: true, response: { '@type': 'type.googleapis.com/google.cloud.translation.v3.BatchTranslateDocumentResponse', totalBillablePages: '4' } })), { nmt_document_pages: 4, nmt_characters: 0 });
+});
+
+test('mixed batch models and training do not invent an actual-usage split or training hours', () => {
+  const mixed = submit(batchRequest('batchTranslateText', { models: { ja: parent + '/models/custom' } }), operation());
+  assert.equal(mixed.facts.nmt_characters, 100000);
+  assert.equal(mixed.facts.automl_characters, 100000);
+  assert.deepEqual(plugin.extractUsageOnComplete(mixed.query, { status: 'SUCCESS' }, operation({ done: true, response: { translatedCharacters: '30' } })), {});
+  const training = submit({ method: 'v3.projects.locations.models.create', params: { parent }, body: { dataset: parent + '/datasets/d' } }, operation());
+  assert.equal(training.facts.training_hours, 12);
+  assert.deepEqual(plugin.extractUsageOnComplete(training.query, { status: 'SUCCESS' }, operation({ done: true, response: { name: parent + '/models/m' } })), {});
+});
+
+test('untrusted API methods, origins, headers, projects and escaped paths cannot use channel credentials', () => {
+  for (const method of ['https://attacker.example/', 'v3.projects.locations.notARealMethod', '__proto__']) {
+    assert.throws(() => context({ method }), /Unknown Translation API method/);
+  }
+  for (const baseUrl of ['http://translation.googleapis.com', 'https://attacker.example', 'https://translation.googleapis.com.attacker.example', 'https://fake@translation.googleapis.com', 'https://translation.googleapis.com/path']) {
+    assert.throws(() => plugin.buildSubmitRequest(context(textRequest(), { baseUrl })), /official Google HTTPS/);
+  }
+  for (const name of ['projects/other/locations/global', parent + '/..', parent.replace('locations', '%2flocations'), parent + '?key=secret', parent + '\\x']) {
+    assert.throws(() => plugin.buildSubmitRequest(context({ ...textRequest(), params: { parent: name } })), /project|resource|format/);
+  }
+  assert.throws(() => plugin.buildSubmitRequest(context(textRequest({ model: 'projects/other/locations/global/models/general/nmt' }))), /Resource project/);
+  for (const key of ['key', 'access_token', 'oauth_token', 'Authorization', 'endpoint']) {
+    assert.throws(() => context({ ...textRequest(), query: { [key]: 'secret' } }), /Unsupported query parameter/);
+  }
+  assert.throws(() => context({ ...textRequest(), headers: { Authorization: 'evil' } }), /Unsupported invoke member/);
+  assert.throws(() => context({ ...textRequest(), query: { fields: 'translations' } }), /Partial responses/);
+  assert.throws(() => plugin.buildSubmitRequest(context(textRequest(), { authHeader: '', auth: {}, apiKey: '{"private_key":"do-not-use"}' })), /OAuth Bearer token/);
+});
+
+test('text stays opaque and channel-defined project, quota project and storage scopes are respected', () => {
+  const text = textRequest({ contents: ['projects/another-project/resource', 'gs://private-bucket/data'] });
+  assert.doesNotThrow(() => plugin.buildSubmitRequest(context(text)));
+  const crossProject = textRequest({ model: 'projects/allowed-project/locations/global/models/custom' });
+  const scoped = plugin.buildSubmitRequest(context(crossProject, { config: { ...config, resourceProjects: ['allowed-project'], quotaProject: 'quota-project' } }));
+  assert.equal(scoped.headers['X-Goog-User-Project'], 'quota-project');
+  const fallback = plugin.buildSubmitRequest(context(textRequest(), { config: { ...config, project: '' } }));
+  assert.match(fallback.url, /test-project/);
+  for (const uri of ['gs://documents-other/data.tsv', 'gs://documents/private/data.tsv', 'gs://documents/public/../private/data.tsv', 'gs://documents/public/%2e%2e/private/data.tsv', 'gs://documents/public/file.tsv?redirect=private']) {
+    const envelope = batchRequest('batchTranslateText', { inputConfigs: [{ gcsSource: { inputUri: uri } }] });
+    assert.throws(() => plugin.buildSubmitRequest(context(envelope, { config: { ...config, storagePrefixes: ['gs://documents/public/'] } })), /Storage URI/);
+  }
+  assert.throws(() => plugin.buildQueryRequest({ ...context(textRequest()), taskId: 'projects/other/locations/global/operations/op', state: { method: 'v3.projects.locations.batchTranslateText' } }), /channel project/);
+});
+
+test('dangerous operations and unbounded or missing billing reservations fail closed', () => {
+  const configDefaults = Object.fromEntries(Object.entries(plugin.meta.channelConfig.properties).map(([key, value]) => [key, value.default]));
+  assert.throws(() => plugin.extractUsage(context(batchRequest(), { config: { ...configDefaults, project, storagePrefixes: config.storagePrefixes } })), /Paid asynchronous/);
+  assert.throws(() => plugin.buildSubmitRequest(context({ method: 'v3.projects.locations.operations.cancel', params: { name: operationName } }, { config: { ...config, allowOperationCancellation: false } })), /channel opt-in/);
+  assert.throws(() => plugin.buildSubmitRequest(context({ method: 'v3.projects.locations.glossaries.create', params: { parent }, body: {} }, { config: { ...config, allowResourceManagement: false } })), /Resource changes/);
+  for (const bad of [-1, 0, Infinity, NaN, 2147483648, 0.5]) {
+    assert.throws(() => plugin.extractUsage(context(batchRequest(), { config: { ...config, batchSourceCharacterReservation: bad } })), /configured|finite/);
+  }
+  assert.throws(() => plugin.extractUsage(context(batchRequest(), { config: { ...config, batchSourceCharacterReservation: 2147483647 } })), /host usage limit/);
+  assert.throws(() => plugin.extractUsage(context(textRequest({ contents: ['a'.repeat(30001)] }))), /30000/);
+  assert.throws(() => plugin.extractUsage(context(batchRequest('batchTranslateText', { targetLanguageCodes: ['ja', 'ja'] }))), /distinct/);
+  assert.throws(() => plugin.extractUsage(context(batchRequest('batchTranslateText', { models: { fr: parent + '/models/m' } }))), /targetLanguageCodes/);
+  assert.throws(() => plugin.extractUsage(context({ method: 'v3.projects.locations.translateDocument', params: { parent }, body: { documentInputConfig: { mimeType: 'application/pdf' } } }, { config: { ...config, documentPageReservation: 0 } })), /configured/);
+});
+
+test('state contains only small billing facts and never input text or credentials', () => {
+  const input = textRequest({ contents: ['private-source-text'] });
+  const sent = submit(input, { translations: [{ translatedText: 'private-output-text' }] });
+  const state = JSON.stringify(sent.parsed.state);
+  assert.equal(state.includes('private-source-text'), false);
+  assert.equal(state.includes('private-output-text'), false);
+  assert.equal(state.includes('fake-test-token'), false);
+  assert.equal(state.includes('private_key'), false);
+  for (const field of Object.values(plugin.meta.usageSchema)) {
+    assert.equal(field.unit, 'credit');
+    assert.match(field.description.en, /unit price$/);
+    assert.match(field.description.zh, /单价$/);
+    assert.doesNotMatch(field.description.en, /[$]|[.!?]$/);
+    assert.doesNotMatch(field.description.zh, /[。！？]$/);
+  }
+});

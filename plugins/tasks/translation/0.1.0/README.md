@@ -1,0 +1,73 @@
+---
+locale: en
+translations:
+  zh-CN: README.zh-CN.md
+---
+# Translation
+
+Google Cloud Translation integration preview. This version implements the plugin side; it is not a claim of complete production support on the current gateway.
+
+## Channel setup
+
+Install `translation` and create a type-61 Task Plugin channel named **Translation**, bound to this plugin. Add the model `google-translation`. The default API origin is `https://translation.googleapis.com`; the official `https://translate.googleapis.com` alias is also accepted. Non-Google origins and HTTP are rejected to protect credentials.
+
+The channel key is the complete Google Cloud service-account JSON, as with Vertex AI. The host's existing `oauth2_jwt` implementation signs and exchanges it, caches the access token, and supplies the Bearer header. This plugin neither implements a second key exchange nor copies private keys into task state. Enable Cloud Translation, billing, and the required IAM permissions in Google Cloud. Actual API enablement, IAM and credential validity are not checked by offline tests.
+
+`project` defaults to the service-account project. Set it explicitly for a different authorized project. `resourceProjects` explicitly allows model, glossary and dataset references in additional projects. `quotaProject` is optional and may require additional Google permissions. Gateway groups, channel bindings and task ownership remain host-controlled.
+
+Cloud Storage input/output URIs require administrator-configured `storagePrefixes`, such as `gs://my-bucket/translation/`. Prefixes must end with `/`. Storage object upload/download and IAM administration are separate Google APIs, not Translation methods.
+
+## Models and endpoints
+
+- `POST /translation/v1/invoke`: invoke one method; synchronous results complete immediately and asynchronous results persist a task.
+- `GET /translation/v1/tasks/{task_id}`: retrieve a gateway-owned task.
+- `GET /translation/v1/methods`: inspect the complete method catalogue.
+
+The catalogue is built from Google's public Discovery descriptions retrieved on December 18, 2026: 51 v3, 21 v3beta1 and 5 v2 method/verb entries. Version aliases are not distinct product capabilities. It includes text translation, language detection, supported languages, romanization, transliteration parameters, translation refinement, document and batch translation, adaptive datasets/files/sentences, glossaries/entries, training datasets/examples/models, locations and Operations. All Google request and response body fields are preserved; the gateway model does not replace the Google model inside the body.
+
+Use the version-prefixed catalogue ID in `method`, Google resource names in `params`, query values in `query`, and the Google JSON request in `body`. Query arrays represent repeated parameters. Unknown methods, arbitrary URLs/headers and credential query parameters are rejected. Billable methods cannot request partial responses with `fields`, since that could remove settlement evidence.
+
+This is an **invoke wrapper**, not the original Google REST URL surface and not a drop-in replacement for Google's SDK. Responses contain `task_id`, `status`, `data` and `billing_evidence`. Google resource and Operation names remain in `data`; gateway task IDs are used for gateway retrieval. Operation get/wait are immediate snapshots, not new billable jobs. Cancel and delete are not treated as successful completion of the original job.
+
+## Billing
+
+Configure the plugin-specific price for `google-translation` before enabling it. No vendor prices or default charges are embedded in the plugin. API v1's `credit` unit carries the actual quantity, not money, tokens or millions of characters. Character, page and hour labels need a host UI/unit upgrade. Enter prices using the same quantity scale.
+
+| Fields | Quantity source |
+| --- | --- |
+| `nmt_characters`, `automl_characters` | Unicode input codepoints for synchronous text/detection; upstream translated characters for a single-family batch; XLSX is character-metered |
+| `llm_input_characters`, `llm_output_characters` | Input codepoints and completed translated output; glossary/plain alternatives are not added together |
+| `adaptive_input_characters`, `adaptive_output_characters` | Adaptive input and completed output codepoints |
+| `romanization_characters` | Input codepoints for romanization |
+| `refinement_input_characters`, `refinement_output_characters` | Source plus original translation codepoints, and refined output; configure only with a verified refinement tariff |
+| `nmt_document_pages`, `automl_document_pages` | Configured synchronous reservation, or upstream `totalBillablePages` for a single-family batch |
+| `training_hours` | Administrator reservation; the Translation response does not establish actual billable training hours |
+
+Output reservation uses `outputCharacterReservation` and settles to actual output. Document, batch and training reservations must be explicitly configured and remain bounded by the host usage limit. A batch reservation includes the target-language count; Google's completed aggregate already includes it and is not multiplied again. Batch documents use `totalBillablePages` and `totalBillableCharacters`, not all translated document characters.
+
+Canonical typed batch counters follow protobuf omitted-zero semantics; an untyped missing counter is unknown. Missing/invalid usage leaves the reservation intact. It is never converted to a fabricated zero. Synchronous documents, training, mixed-model batches and batch LLM output lack sufficient per-request evidence in the current integration and must not be advertised as exact upstream billing. The preview retains their reservation and exposes that limitation. A gateway estimate is not Google's invoice or its monthly credit/discount calculation.
+
+## Host work still required
+
+- Generic native resource invocation for original Google GET/POST/PATCH/DELETE routes and empty bodies, without treating every resource action as a task submission.
+- Terminal status and billable usage must be independent: a failed/cancelled batch can have billable partial output. The plugin returns those facts without changing FAILURE to SUCCESS; the current host does not settle them correctly.
+- Trusted document/training/per-model usage evidence, character/page/hour pricing and log display, resource authorization/retention, and adequate document/operation response limits.
+
+`allowPaidAsync`, `allowOperationCancellation` and `allowResourceManagement` default to false. Enable resource changes only on dedicated, appropriately restricted channels. Do not enable paid asynchronous operations or cancellation in production before the host settlement upgrade and end-to-end tests. The current host may also time out a long Operations.wait request. `retainResult: false` allows a large immediate response but it is not retained for later retrieval.
+
+## Example
+
+Send a gateway API token, not the Google credential, to the gateway:
+
+```bash
+curl https://gateway.example/translation/v1/invoke \
+  -H 'Authorization: Bearer GATEWAY_TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"method":"v3.projects.locations.translateText","params":{"parent":"projects/PROJECT_ID/locations/global"},"body":{"contents":["Hello"],"targetLanguageCode":"zh-CN","mimeType":"text/plain"}}'
+```
+
+The result's `data` is the Google response. For a pending operation, retrieve `/translation/v1/tasks/{task_id}` using the returned gateway task ID. Google errors and failed operations remain failures; cancellation does not erase already translated output.
+
+References: [REST API](https://docs.cloud.google.com/translate/docs/reference/rest), [authentication](https://docs.cloud.google.com/translate/docs/authentication), [pricing and quantity definitions](https://cloud.google.com/translate/pricing), [batch translation](https://docs.cloud.google.com/translate/docs/advanced/batch-translation), [official protocol](https://github.com/googleapis/googleapis/blob/master/google/cloud/translate/v3/translation_service.proto). Credential handling follows TLS-only transport, no credential logging and explicit scope restrictions from the [OWASP Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and [OAuth2](https://cheatsheetseries.owasp.org/cheatsheets/OAuth2_Cheat_Sheet.html) guidance; this is not a claim of audited ASVS compliance. Offline tests do not verify token expiry/refresh or Google IAM.
+
+Applicable [OWASP ASVS 5.0.0](https://asvs.owasp.org/) references include V12.3.1 (encrypted service communication) and V13.3.1 (backend secret management). The plugin verifies the outbound HTTPS origin and excludes credentials from task state. Host credential storage, rotation and invalidation remain unverified; no full ASVS compliance is claimed. Canonical counter defaults follow [ProtoJSON](https://protobuf.dev/programming-guides/json/).

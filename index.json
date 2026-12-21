@@ -120,6 +120,50 @@
           "baseUrl": "https://ark.cn-beijing.volces.com"
         }
       ]
+    },
+    {
+      "key": "translation",
+      "name": "Translation",
+      "task": true,
+      "description": {
+        "en": "Google Cloud Translation APIs with service-account authentication",
+        "zh": "通过服务账号接入 Google Cloud Translation 接口"
+      },
+      "website": "https://docs.cloud.google.com/translate/docs",
+      "models": [
+        "google-translation"
+      ],
+      "baseUrl": "https://translation.googleapis.com",
+      "latest": "0.1.0",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "kind": "task",
+          "path": "plugins/tasks/translation/0.1.0/plugin.js",
+          "sha256": "5675a723fad1714be4ba8348899c618705f9506a906de8d58067bbec661b4499",
+          "baseUrl": "https://translation.googleapis.com",
+          "readme": {
+            "path": "plugins/tasks/translation/0.1.0/README.md",
+            "sha256": "3df2e8457f5e4e92e58415da5492750f2a1e7e81c2075c8d9c54685bd2cb709e",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/translation/0.1.0/README.zh-CN.md",
+                "sha256": "1fc45180dcd81a0f546a8ead3e146cfb4a45e46a85155b4919de1644999efb75"
+              }
+            }
+          },
+          "changelog": {
+            "path": "plugins/tasks/translation/0.1.0/CHANGELOG.md",
+            "sha256": "24622eaa49f8871bb9729a962b1d0a7baa04d7f9df1a130e876287258ae7960b",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/translation/0.1.0/CHANGELOG.zh-CN.md",
+                "sha256": "cd172dae9f57555e9021164365ea59081dc5ba7db440dd6c5d7ccc4f4d51171b"
+              }
+            }
+          }
+        }
+      ]
     }
   ]
 }
