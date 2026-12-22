@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import test from 'node:test';
 
-const pluginPath = new URL('../plugins/tasks/translation/0.2.0/plugin.js', import.meta.url);
+const pluginPath = new URL('../plugins/tasks/translation/0.2.1/plugin.js', import.meta.url);
 const bytes = fs.readFileSync(pluginPath);
 const plugin = await import('data:text/javascript;base64,' + bytes.toString('base64'));
 const project = 'test-project';
@@ -124,7 +124,7 @@ test('marketplace files publish the exact LF source and matching release metadat
   assert.deepEqual(entry.models, plugin.meta.models);
   const release = entry.versions.find(item => item.version === plugin.meta.version);
   assert.equal(release.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
-  assert.equal(release.path, 'plugins/tasks/translation/0.2.0/plugin.js');
+  assert.equal(release.path, 'plugins/tasks/translation/0.2.1/plugin.js');
   for (const document of [release.readme, release.changelog, release.readme.translations['zh-CN'], release.changelog.translations['zh-CN']]) {
     const data = fs.readFileSync(new URL('../' + document.path, import.meta.url));
     assert.equal(data.includes(13), false);
@@ -147,7 +147,8 @@ test('all 77 official method records preserve routing; project-wide Operation li
     }
     const ctx = context(envelope);
     const request = plugin.buildSubmitRequest(ctx);
-    const expectedPath = method.path.replace(/\{\+?(\w+)\}/g, (_, key) => (method.id.includes('.operations.') ? operationName : envelope.params[key]).split('/').map(encodeURIComponent).join('/'));
+    let expectedPath = method.path.replace(/\{\+?(\w+)\}/g, (_, key) => (method.id.includes('.operations.') ? operationName : envelope.params[key]).split('/').map(encodeURIComponent).join('/'));
+    if (/^(?:v3|v3beta1)\.projects\.(?:translateText|detectLanguage|romanizeText|getSupportedLanguages)$/.test(method.id)) expectedPath = expectedPath.replace("projects/" + project, "projects/" + project + "/locations/us-central1");
     const suffix = Object.keys(envelope.query).length ? '?' + Object.entries(envelope.query).flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).map(item => encodeURIComponent(key) + '=' + encodeURIComponent(item))).join('&') : '';
     assert.equal(request.url, 'https://translation.googleapis.com/' + expectedPath + suffix, method.id);
     assert.equal(request.method, method.method, method.id);
@@ -333,14 +334,15 @@ test('untrusted API methods, origins, headers, projects and escaped paths cannot
   }
   assert.throws(() => context({ ...textRequest(), headers: { Authorization: 'evil' } }), /Unsupported invoke member/);
   assert.throws(() => context({ ...textRequest(), query: { fields: 'translations' } }), /Partial responses/);
-  assert.throws(() => plugin.buildSubmitRequest(context(textRequest(), { authHeader: '', auth: {}, apiKey: '{"private_key":"do-not-use"}' })), /OAuth Bearer token/);
+  assert.throws(() => plugin.buildSubmitRequest(context(textRequest(), { authHeader: '', auth: {}, apiKey: '{"private_key":"do-not-use"}' })), /service-account project|OAuth Bearer token/);
 });
 
 test('text stays opaque and channel-defined project, quota project and storage scopes are respected', () => {
   const text = textRequest({ contents: ['projects/another-project/resource', 'gs://private-bucket/data'] });
   assert.doesNotThrow(() => plugin.buildSubmitRequest(context(text)));
   const crossProject = textRequest({ model: 'projects/allowed-project/locations/global/models/custom' });
-  const scoped = plugin.buildSubmitRequest(context(crossProject, { config: { ...config, resourceProjects: ['allowed-project'], quotaProject: 'quota-project' } }));
+  assert.throws(() => plugin.buildSubmitRequest(context(crossProject, { config: { ...config, resourceProjects: ['allowed-project'] } })), /Resource project/);
+  const scoped = plugin.buildSubmitRequest(context(textRequest(), { config: { ...config, quotaProject: 'quota-project' } }));
   assert.equal(scoped.headers['X-Goog-User-Project'], 'quota-project');
   const fallback = plugin.buildSubmitRequest(context(textRequest(), { config: { ...config, project: '' } }));
   assert.match(fallback.url, /test-project/);
@@ -461,7 +463,7 @@ test('numeric canonical projects are frozen only from a trusted fixed-project su
     assert.throws(() => submit(envelope, operation({ name: 'projects/123456789/locations/us-central1/operations/op%2fescape' })), /unescaped/);
   }
   const numeric = { ...batchRequest(), params: { parent: 'projects/123456789/locations/us-central1' } };
-  assert.throws(() => submit(numeric, operation({ name: 'projects/987654321/locations/us-central1/operations/op' }), { config: { ...config, project: '123456789' } }), /project or location/);
+  assert.throws(() => submit(numeric, operation({ name: 'projects/987654321/locations/us-central1/operations/op' }), { config: { ...config, project: '123456789' }, auth: { projectId: '123456789' } }), /project or location/);
 });
 
 test('official global EU and US HTTPS origins work for submit and poll without widening credential recipients', () => {
@@ -497,4 +499,70 @@ test('empty queries are rejected before sending rather than billed as zero acros
   }
   assert.equal(plugin.extractUsage(context(textRequest({ contents: ['', 'a', ''] }))).nmt_characters, 1);
   assert.equal(plugin.extractUsage(context(textRequest({ contents: [' '] }))).nmt_characters, 1);
+});
+
+test('server supplies service-account project and fixed location with no client scope parameters', () => {
+  for (const version of ['v3','v3beta1']) {
+    for (const method of [version + '.projects.locations.translateText',version + '.projects.translateText']) {
+      const envelope = deepFreeze({method, body:{contents:['Hello'],targetLanguageCode:'zh-CN'}});
+      const ctx = context(envelope);
+      assert.equal(ctx.requestBody.params, undefined);
+      const request = plugin.buildSubmitRequest(ctx);
+      assert.equal(request.url, 'https://translation.googleapis.com/' + version + '/' + parent + ':translateText');
+      assert.deepEqual(request.body, envelope.body);
+      assert.equal(plugin.extractUsage(ctx).nmt_characters, 5);
+      const response = plugin.parseSubmitResponse(ctx,{statusCode:200,body:{translations:[{translatedText:'你好'}]}});
+      assert.equal(response.immediate.status, 'SUCCESS');
+    }
+  }
+  const other = context({method:'v3.projects.locations.translateText',body:{contents:['Hello'],targetLanguageCode:'zh-CN'}},{config:{...config,project:undefined},auth:{projectId:'another-channel-project'}});
+  assert.match(plugin.buildSubmitRequest(other).url,/projects\/another-channel-project\/locations\/us-central1/);
+  const batch=batchRequest();delete batch.params;
+  const sent=submit(batch,operation({name:'projects/123456789/locations/us-central1/operations/server-scoped'}));
+  assert.equal(sent.parsed.state.requestProject,project);
+  assert.match(plugin.buildQueryRequest(sent.query).url,/projects\/123456789\/locations\/us-central1\/operations\/server-scoped$/);
+  assert.equal(plugin.native.methods().scope.projectSource,'service-account');
+  assert.equal(plugin.native.methods().scope.location,'us-central1');
+});
+
+test('relative resource names and query/model maps expand only in protocol fields without mutating input', () => {
+  for (const [method,params,expected] of [
+    ['v3.projects.locations.glossaries.get',{name:'glossaries/glossary-1'},parent+'/glossaries/glossary-1'],
+    ['v3.projects.locations.datasets.examples.list',{parent:'datasets/dataset-1'},parent+'/datasets/dataset-1/examples'],
+    ['v3.projects.locations.adaptiveMtDatasets.adaptiveMtFiles.get',{name:'adaptiveMtDatasets/data-1/adaptiveMtFiles/file-1'},parent+'/adaptiveMtDatasets/data-1/adaptiveMtFiles/file-1'],
+    ['v3.projects.locations.get',{},parent],
+    ['v3.projects.locations.list',{},'projects/'+project+'/locations'],
+  ]) {
+    const envelope = deepFreeze({method,params});
+    const request = plugin.buildSubmitRequest(context(envelope));
+    assert.equal(request.url,'https://translation.googleapis.com/v3/'+expected);
+  }
+  const envelope = deepFreeze({method:'v3.projects.locations.batchTranslateText',body:{targetLanguageCodes:['zh-CN','ja'],inputConfigs:[{mimeType:'text/plain',gcsSource:{inputUri:'gs://documents/input.tsv'}}],models:{'zh-CN':'models/custom-model','ja':'models/general/nmt'},glossaries:{'zh-CN':{glossary:'glossaries/glossary-1'}},labels:{name:'models/opaque'}}});
+  const request = plugin.buildSubmitRequest(context(envelope));
+  assert.deepEqual(request.body.models,{'zh-CN':parent+'/models/custom-model',ja:parent+'/models/general/nmt'});
+  assert.equal(request.body.glossaries['zh-CN'].glossary,parent+'/glossaries/glossary-1');
+  assert.deepEqual(request.body.labels,envelope.body.labels);
+  assert.equal(envelope.body.models.ja,'models/general/nmt');
+  const opaque = textRequest({contents:['models/opaque','glossaries/opaque'],model:'models/general/nmt',labels:{name:'datasets/opaque'}});delete opaque.params;
+  const translated = plugin.buildSubmitRequest(context(deepFreeze(opaque)));
+  assert.deepEqual(translated.body.contents,opaque.body.contents);
+  assert.deepEqual(translated.body.labels,opaque.body.labels);
+  assert.equal(translated.body.model,parent+'/models/general/nmt');
+  const languages = plugin.buildSubmitRequest(context({method:'v3.projects.locations.getSupportedLanguages',query:{model:'models/general/nmt'}}));
+  assert.match(languages.url,/model=projects%2Ftest-project%2Flocations%2Fus-central1%2Fmodels%2Fgeneral%2Fnmt/);
+});
+
+test('service-account project and location cannot be replaced by request, channel aliases or polling references', () => {
+  for (const params of [{parent:'projects/other/locations/us-central1'},{parent:'projects/'+project+'/locations/europe-west1'},{parent:'projects/'+project+'/locations/global'}]) assert.throws(()=>plugin.buildSubmitRequest(context({...textRequest(),params})),/channel project|channel location/);
+  for (const model of ['projects/other/locations/us-central1/models/custom','projects/'+project+'/locations/europe-west1/models/custom']) assert.throws(()=>plugin.buildSubmitRequest(context(textRequest({model}),{config:{...config,resourceProjects:['other']}})),/Resource project|Resource location/);
+  assert.throws(()=>plugin.buildSubmitRequest(context(textRequest(),{auth:{}})),/service-account project/);
+  assert.throws(()=>plugin.buildSubmitRequest(context(textRequest(),{config:{...config,project:'other'}})),/channel project/);
+  assert.throws(()=>context({...textRequest(),project:'other'}),/Unsupported invoke member/);
+  assert.throws(()=>context({...textRequest(),location:'europe-west1'}),/Unsupported invoke member/);
+  assert.throws(()=>plugin.buildSubmitRequest(context({method:'v3.projects.locations.operations.get',originTaskId},{originTasks:[ownedOrigin('projects/other-project/locations/us-central1/operations/op-1')]})),/channel project/);
+  const otherRegion='projects/123456789/locations/europe-west1/operations/op-1';
+  assert.throws(()=>plugin.buildSubmitRequest(context({method:'v3.projects.locations.operations.get',originTaskId},{originTasks:[ownedOrigin(otherRegion)]})),/channel location/);
+  assert.throws(()=>plugin.buildQueryRequest({...context(textRequest()),taskId:otherRegion,state:{method:'v3.projects.locations.batchTranslateText',requestProject:project,operationName:otherRegion}}),/channel location/);
+  assert.throws(()=>context({method:'v3.projects.locations.glossaries.get'}),/resource name/);
+  for (const name of ['glossaries/../secret','glossaries/a%2fb','glossaries/id?key=secret']) assert.throws(()=>context({method:'v3.projects.locations.glossaries.get',params:{name}}),/resource/);
 });
