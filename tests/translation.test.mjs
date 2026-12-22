@@ -3,12 +3,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import test from 'node:test';
 
-const pluginPath = new URL('../plugins/tasks/translation/0.1.0/plugin.js', import.meta.url);
+const pluginPath = new URL('../plugins/tasks/translation/0.2.0/plugin.js', import.meta.url);
 const bytes = fs.readFileSync(pluginPath);
 const plugin = await import('data:text/javascript;base64,' + bytes.toString('base64'));
 const project = 'test-project';
 const parent = 'projects/' + project + '/locations/us-central1';
 const operationName = parent + '/operations/op-1';
+const originTaskId = 'gateway-origin-1';
+function ownedOrigin(name = operationName, version = 'v3') {
+  return { taskId: originTaskId, upstreamTaskId: name, action: version + '.projects.locations.batchTranslateText', status: 'IN_PROGRESS', data: null };
+}
 const config = {
   project,
   allowResourceManagement: true,
@@ -43,6 +47,7 @@ function context(envelope, overrides = {}) {
     auth: { authHeader: 'Bearer fake-test-token', projectId: project },
     authHeader: 'Bearer fake-test-token',
     config,
+    originTasks: intent.originTaskIds ? [ownedOrigin(operationName, envelope.method.split('.')[0])] : [],
     ...overrides,
   };
 }
@@ -81,6 +86,10 @@ function requestFor(method) {
   if (method.id.includes('.models.create')) body = { dataset: parent + '/datasets/dataset-1', displayName: 'Model' };
   if (method.id.startsWith('v2.') && method.method === 'POST') body = { q: ['Hello'], target: 'zh-CN' };
   const envelope = { method: method.id, params, query };
+  if (method.id.includes('.operations.') && !method.id.endsWith('.list')) {
+    delete params.name;
+    envelope.originTaskId = originTaskId;
+  }
   if (method.request) envelope.body = body;
   return envelope;
 }
@@ -115,22 +124,30 @@ test('marketplace files publish the exact LF source and matching release metadat
   assert.deepEqual(entry.models, plugin.meta.models);
   const release = entry.versions.find(item => item.version === plugin.meta.version);
   assert.equal(release.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
-  assert.equal(release.path, 'plugins/tasks/translation/0.1.0/plugin.js');
+  assert.equal(release.path, 'plugins/tasks/translation/0.2.0/plugin.js');
   for (const document of [release.readme, release.changelog, release.readme.translations['zh-CN'], release.changelog.translations['zh-CN']]) {
     const data = fs.readFileSync(new URL('../' + document.path, import.meta.url));
     assert.equal(data.includes(13), false);
     assert.equal(document.sha256, crypto.createHash('sha256').update(data).digest('hex'));
+    if (document.path.includes('CHANGELOG')) {
+      assert.match(data.toString('utf8'), /^### Migration\n\n- \S/m, 'Migration must be an unordered list, not a paragraph');
+      if (document === release.changelog) assert.match(data.toString('utf8'), /^translations:\n  zh-CN: CHANGELOG\.zh-CN\.md$/m);
+    }
   }
 });
 
-test('all 77 official methods route to their own version, verb, path and body shape', () => {
+test('all 77 official method records preserve routing; project-wide Operation listing fails closed', () => {
   assert.equal(new Set(plugin.API_METHODS.map(method => method.id)).size, 77);
   assert.deepEqual(['v3', 'v3beta1', 'v2'].map(version => plugin.API_METHODS.filter(method => method.id.startsWith(version + '.')).length), [51, 21, 5]);
   for (const method of plugin.API_METHODS) {
     const envelope = requestFor(method);
+    if (method.id.includes('.operations.') && method.id.endsWith('.list')) {
+      assert.throws(() => context(envelope), /Project-wide Operation listing/);
+      continue;
+    }
     const ctx = context(envelope);
     const request = plugin.buildSubmitRequest(ctx);
-    const expectedPath = method.path.replace(/\{\+?(\w+)\}/g, (_, key) => envelope.params[key].split('/').map(encodeURIComponent).join('/'));
+    const expectedPath = method.path.replace(/\{\+?(\w+)\}/g, (_, key) => (method.id.includes('.operations.') ? operationName : envelope.params[key]).split('/').map(encodeURIComponent).join('/'));
     const suffix = Object.keys(envelope.query).length ? '?' + Object.entries(envelope.query).flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).map(item => encodeURIComponent(key) + '=' + encodeURIComponent(item))).join('&') : '';
     assert.equal(request.url, 'https://translation.googleapis.com/' + expectedPath + suffix, method.id);
     assert.equal(request.method, method.method, method.id);
@@ -218,7 +235,7 @@ test('resource mutation, empty-body cancellation, delete and wait stay distinct 
     ['v3.projects.locations.operations.wait', 'POST', { timeout: '10s' }, ':wait'],
   ];
   for (const [method, verb, body, suffix] of cases) {
-    const envelope = { method, params: { name: operationName } };
+    const envelope = { method, originTaskId };
     if (body) envelope.body = body;
     const sent = submit(envelope, method.endsWith('.wait') ? operation() : {});
     assert.equal(sent.descriptor.method, verb);
@@ -226,7 +243,7 @@ test('resource mutation, empty-body cancellation, delete and wait stay distinct 
     assert.equal(sent.parsed.immediate.status, 'SUCCESS');
     assert.ok(Object.values(sent.facts).every(value => value === 0));
   }
-  const get = submit({ method: 'v3.projects.locations.operations.get', params: { name: operationName } }, operation({ done: false }));
+  const get = submit({ method: 'v3.projects.locations.operations.get', originTaskId }, operation({ done: false }));
   assert.equal(get.parsed.immediate.status, 'SUCCESS', 'An operation read is a successful snapshot, not a second billable job');
 });
 
@@ -337,7 +354,7 @@ test('text stays opaque and channel-defined project, quota project and storage s
 test('dangerous operations and unbounded or missing billing reservations fail closed', () => {
   const configDefaults = Object.fromEntries(Object.entries(plugin.meta.channelConfig.properties).map(([key, value]) => [key, value.default]));
   assert.throws(() => plugin.extractUsage(context(batchRequest(), { config: { ...configDefaults, project, storagePrefixes: config.storagePrefixes } })), /Paid asynchronous/);
-  assert.throws(() => plugin.buildSubmitRequest(context({ method: 'v3.projects.locations.operations.cancel', params: { name: operationName } }, { config: { ...config, allowOperationCancellation: false } })), /channel opt-in/);
+  assert.throws(() => plugin.buildSubmitRequest(context({ method: 'v3.projects.locations.operations.cancel', originTaskId }, { config: { ...config, allowOperationCancellation: false } })), /channel opt-in/);
   assert.throws(() => plugin.buildSubmitRequest(context({ method: 'v3.projects.locations.glossaries.create', params: { parent }, body: {} }, { config: { ...config, allowResourceManagement: false } })), /Resource changes/);
   for (const bad of [-1, 0, Infinity, NaN, 2147483648, 0.5]) {
     assert.throws(() => plugin.extractUsage(context(batchRequest(), { config: { ...config, batchSourceCharacterReservation: bad } })), /configured|finite/);
@@ -364,4 +381,120 @@ test('state contains only small billing facts and never input text or credential
     assert.doesNotMatch(field.description.en, /[$]|[.!?]$/);
     assert.doesNotMatch(field.description.zh, /[。！？]$/);
   }
+});
+
+test('upgraded host capabilities and localized quantity units are explicit', () => {
+  assert.equal(plugin.meta.settleFailureUsage, true);
+  assert.deepEqual(plugin.meta.requiredCapabilities, ['task-failure-usage@1', 'credit-unit-label@1']);
+  assert.equal(plugin.meta.usageSchema.nmt_characters.unitLabel.zh, '字符');
+  assert.equal(plugin.meta.usageSchema.nmt_document_pages.unitLabel.en, 'page');
+  assert.equal(plugin.meta.usageSchema.training_hours.unitLabel.en, 'hour');
+});
+
+
+test('canonical protocol fields prevent storage/resource aliases and conflicts without rewriting text or map keys', () => {
+  const limited = { config: { ...config, storagePrefixes: ['gs://documents/public/'] } };
+  const badBodies = [
+    { documentInputConfig: { mimeType: 'application/pdf', gcsSource: { input_uri: 'gs://outside-private/file.pdf' } } },
+    { documentInputConfig: { mimeType: 'application/pdf', gcsSource: { inputUri: 'gs://documents/public/a.pdf', input_uri: 'gs://outside-private/file.pdf' } } },
+    { documentInputConfig: { mimeType: 'application/pdf' }, documentOutputConfig: { gcsDestination: { output_uri_prefix: 'gs://outside-private/' } } },
+    { document_input_config: { mime_type: 'application/pdf', gcs_source: { input_uri: 'gs://outside-private/file.pdf' } } },
+    { documentInputConfig: { mimeType: 'application/pdf' }, glossary_config: { glossary: 'projects/other/locations/us-central1/glossaries/g' } },
+    { documentInputConfig: { mimeType: 'application/pdf' }, adaptive_mt_dataset: 'projects/other/locations/us-central1/adaptiveMtDatasets/d' },
+  ];
+  for (const body of badBodies) {
+    const envelope = { method: 'v3.projects.locations.translateDocument', params: { parent }, body };
+    assert.throws(() => context(envelope, limited), /canonical lowerCamelCase/);
+    assert.throws(() => plugin.buildSubmitRequest({ ...context(textRequest(), limited), requestBody: envelope }), /canonical lowerCamelCase/);
+  }
+  const input = textRequest({ contents: ['input_uri projects/other gs://outside-private/'], labels: { input_uri: 'gs://outside-private/', model: 'projects/other/models/m', custom_label_0: 'unchanged' } });
+  const frozen = deepFreeze(input);
+  assert.deepEqual(plugin.buildSubmitRequest(context(frozen, limited)).body, input.body);
+  const scoped = batchRequest('batchTranslateText', { models: { 'zh-CN': parent + '/models/general/nmt' }, glossaries: { 'zh-CN': { glossary: parent + '/glossaries/g' } } });
+  assert.doesNotThrow(() => plugin.buildSubmitRequest(context(scoped)));
+  scoped.body.glossaries['zh-CN'].glossary = 'projects/other/locations/us-central1/glossaries/g';
+  assert.throws(() => plugin.buildSubmitRequest(context(scoped)), /Resource project/);
+  assert.throws(() => context(textRequest({ target_language_code: 'ja', targetLanguageCode: 'zh-CN' })), /canonical lowerCamelCase/);
+});
+
+test('Operation methods require host-owned public references and never accept arbitrary Google names or project lists', () => {
+  for (const version of ['v3', 'v3beta1']) {
+    for (const action of ['get', 'cancel', 'delete', 'wait']) {
+      const raw = { method: version + '.projects.locations.operations.' + action, params: { name: operationName } };
+      assert.throws(() => context(raw), /gateway originTaskId/);
+      assert.throws(() => context({ ...raw, originTaskId }), /not params.name/);
+      const input = { method: raw.method, originTaskId };
+      const intent = plugin.native.invoke({ body: { kind: 'json', value: deepFreeze(input) } });
+      assert.deepEqual(intent.originTaskIds, [originTaskId]);
+      for (const origins of [[], [ownedOrigin(), ownedOrigin()], [{ ...ownedOrigin(), taskId: 'another-task' }]]) {
+        assert.throws(() => plugin.buildSubmitRequest(context(input, { originTasks: origins })), /owned origin task/);
+      }
+      for (const origin of [{ ...ownedOrigin(), action: 'v3.projects.locations.translateText' }, { ...ownedOrigin(), upstreamTaskId: '../bad' }, { ...ownedOrigin(), action: version + '.projects.locations.operations.get' }]) {
+        assert.throws(() => plugin.buildSubmitRequest(context(input, { originTasks: [origin] })), /Origin|origin/);
+      }
+      const name = 'projects/123456789/locations/us-central1/operations/frozen-op';
+      const sent = plugin.buildSubmitRequest(context(input, { originTasks: [ownedOrigin(name, version)] }));
+      assert.equal(sent.url, 'https://translation.googleapis.com/' + version + '/' + name + (action === 'get' || action === 'delete' ? '' : ':' + action));
+      if (action === 'cancel' || action === 'delete') assert.throws(() => plugin.buildSubmitRequest(context(input, { config: { ...config, allowOperationCancellation: false } })), /channel opt-in/);
+    }
+    assert.throws(() => context({ method: version + '.projects.locations.operations.list', params: { name: parent }, originTaskId }), /Project-wide Operation listing/);
+  }
+  assert.throws(() => context({ ...textRequest(), originTaskId }), /only supported by Operation/);
+  assert.throws(() => plugin.buildSubmitRequest(context({ method: 'v3.projects.locations.operations.get', originTaskId }, { originTasks: [ownedOrigin(operationName, 'v3beta1')] })), /same API version/);
+});
+
+test('numeric canonical projects are frozen only from a trusted fixed-project submission and exact polling identity', () => {
+  for (const version of ['v3', 'v3beta1']) {
+    const envelope = { ...batchRequest(), method: version + '.projects.locations.batchTranslateText' };
+    const name = 'projects/123456789/locations/us-central1/operations/op-number';
+    const sent = submit(envelope, operation({ name }));
+    assert.equal(sent.parsed.state.requestProject, project);
+    assert.equal(sent.parsed.state.operationName, name);
+    assert.equal(plugin.buildQueryRequest(sent.query).url, 'https://translation.googleapis.com/' + version + '/' + name);
+    assert.equal(plugin.parseTaskResult(sent.query, operation({ name })).status, 'IN_PROGRESS');
+    assert.throws(() => plugin.buildQueryRequest({ ...sent.query, taskId: name.replace('op-number', 'foreign') }), /channel project/);
+    assert.throws(() => plugin.buildQueryRequest({ ...sent.query, state: { method: envelope.method } }), /channel project/);
+    assert.throws(() => plugin.buildQueryRequest({ ...sent.query, config: { ...config, project: 'other' } }), /channel project/);
+    assert.throws(() => plugin.buildSubmitRequest(context({ ...envelope, params: { parent: 'projects/123456789/locations/us-central1' } })), /channel project/);
+    assert.throws(() => submit(envelope, operation({ name: 'projects/unrelated/locations/us-central1/operations/op' })), /project or location/);
+    assert.throws(() => submit(envelope, operation({ name: 'projects/123456789/locations/europe-west1/operations/op' })), /project or location/);
+    assert.throws(() => submit(envelope, operation({ name: 'projects/123456789/locations/us-central1/operations/op%2fescape' })), /unescaped/);
+  }
+  const numeric = { ...batchRequest(), params: { parent: 'projects/123456789/locations/us-central1' } };
+  assert.throws(() => submit(numeric, operation({ name: 'projects/987654321/locations/us-central1/operations/op' }), { config: { ...config, project: '123456789' } }), /project or location/);
+});
+
+test('official global EU and US HTTPS origins work for submit and poll without widening credential recipients', () => {
+  for (const host of ['translation', 'translate', 'translate-eu', 'translate-us']) {
+    for (const suffix of ['', '/', ':443', ':443/']) {
+      const baseUrl = 'https://' + host + '.googleapis.com' + suffix;
+      const sent = submit(batchRequest(), operation(), { baseUrl });
+      assert.equal(sent.descriptor.url, baseUrl.replace(/\/$/, '') + '/v3/' + parent + ':batchTranslateText');
+      assert.equal(plugin.buildQueryRequest(sent.query).url, baseUrl.replace(/\/$/, '') + '/v3/' + operationName);
+    }
+  }
+  for (const baseUrl of ['http://translate-eu.googleapis.com', 'https://translate-eu.googleapis.com.attacker.example', 'https://translate-us.googleapis.com:444', 'https://translate-eu.googleapis.com/path', 'https://user@translate-us.googleapis.com', 'https://other.googleapis.com', 'https://translate-eu.googleapis.com?x=1']) {
+    assert.throws(() => plugin.buildSubmitRequest(context(textRequest(), { baseUrl })), /official Google HTTPS/);
+  }
+});
+
+test('empty queries are rejected before sending rather than billed as zero across Basic and Advanced paths', () => {
+  const inputs = [
+    textRequest({ contents: [''] }), textRequest({ contents: ['', ''] }),
+    { method: 'v2.translations.translate', body: { q: [''], target: 'ja' } },
+    { method: 'v2.translations.list', query: { q: ['', ''], target: 'ja' } },
+    { method: 'v2.detections.detect', body: { q: '' } },
+    { method: 'v2.detections.list', query: { q: [''] } },
+    { method: 'v3.projects.locations.detectLanguage', params: { parent }, body: { content: '' } },
+    { method: 'v3.projects.locations.romanizeText', params: { parent }, body: { contents: [''] } },
+    { method: 'v3.projects.locations.adaptiveMtTranslate', params: { parent }, body: { content: [''] } },
+    { method: 'v3.projects.locations.refineText', params: { parent }, body: { refinementEntries: [{ sourceText: '', originalTranslation: '' }] } },
+  ];
+  for (const input of inputs) {
+    const ctx = context(input);
+    assert.throws(() => plugin.buildSubmitRequest(ctx), /Empty Translation content/);
+    assert.throws(() => plugin.extractUsage(ctx), /Empty Translation content/);
+  }
+  assert.equal(plugin.extractUsage(context(textRequest({ contents: ['', 'a', ''] }))).nmt_characters, 1);
+  assert.equal(plugin.extractUsage(context(textRequest({ contents: [' '] }))).nmt_characters, 1);
 });

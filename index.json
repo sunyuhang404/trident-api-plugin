@@ -85,7 +85,10 @@
         "zh": "阿里云百炼 HappyWan 视频生成"
       },
       "website": "https://github.com/sunyuhang404/trident-api-plugin",
-      "models": ["happywan", "happywan-prime"],
+      "models": [
+        "happywan",
+        "happywan-prime"
+      ],
       "latest": "1.0.2",
       "versions": [
         {
@@ -108,7 +111,9 @@
         "zh": "火山方舟 Seed3D 3.0 图生三维"
       },
       "website": "https://github.com/sunyuhang404/trident-api-plugin",
-      "models": ["doubao-seed3d-3-0-261128"],
+      "models": [
+        "doubao-seed3d-3-0-261128"
+      ],
       "baseUrl": "https://ark.cn-beijing.volces.com",
       "latest": "1.0.0",
       "versions": [
@@ -134,8 +139,35 @@
         "google-translation"
       ],
       "baseUrl": "https://translation.googleapis.com",
-      "latest": "0.1.0",
+      "latest": "0.2.0",
       "versions": [
+        {
+          "version": "0.2.0",
+          "kind": "task",
+          "path": "plugins/tasks/translation/0.2.0/plugin.js",
+          "sha256": "8f355eaaf8dc55a6edf2ad1e1d4df4c07e145e1c58ebafd6ce56541b7633e051",
+          "baseUrl": "https://translation.googleapis.com",
+          "readme": {
+            "path": "plugins/tasks/translation/0.2.0/README.md",
+            "sha256": "ce3f0c9938f4d6ecf0fd99efef1f5f7fb685f239251126216a19ede05104ac0e",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/translation/0.2.0/README.zh-CN.md",
+                "sha256": "2e56a2fc8ecb681b42a0d0fc813dafad5a7e8d48bdbe3fbbf4edb2cb5ca4f261"
+              }
+            }
+          },
+          "changelog": {
+            "path": "plugins/tasks/translation/0.2.0/CHANGELOG.md",
+            "sha256": "773d60129dbe1d003cbaf3812327cf562be3d8f8f64f46d8ea58271fe4b78245",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/translation/0.2.0/CHANGELOG.zh-CN.md",
+                "sha256": "76eace7e5fcf6a2cf21546ac4bf8c10ccb61291652d84384db30595c0609a64b"
+              }
+            }
+          }
+        },
         {
           "version": "0.1.0",
           "kind": "task",
