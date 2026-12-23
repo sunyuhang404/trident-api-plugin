@@ -139,8 +139,35 @@
         "google-translation"
       ],
       "baseUrl": "https://translation.googleapis.com",
-      "latest": "0.2.1",
+      "latest": "0.2.2",
       "versions": [
+        {
+          "version": "0.2.2",
+          "kind": "task",
+          "path": "plugins/tasks/translation/0.2.2/plugin.js",
+          "sha256": "db560a3bec061057aa4955fc40a9ebae0c5ca777f1203d27a45a576ecc441052",
+          "baseUrl": "https://translation.googleapis.com",
+          "readme": {
+            "path": "plugins/tasks/translation/0.2.2/README.md",
+            "sha256": "e2f730d0f9fb20f84a831e2ddc5213232836298b603bbc86890cd167424c243c",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/translation/0.2.2/README.zh-CN.md",
+                "sha256": "a19acff8ce06ea934f99988537c6386cb80443426938bacab50fe07bb44d7c7e"
+              }
+            }
+          },
+          "changelog": {
+            "path": "plugins/tasks/translation/0.2.2/CHANGELOG.md",
+            "sha256": "2129d56da22c5b1490d5cb90bb77f6abcd17f29e5e140a84e27c31fdc87fa85f",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/translation/0.2.2/CHANGELOG.zh-CN.md",
+                "sha256": "2976501bec9b1fbbe962d1f63a885739a2616c1df417234afe33acd3c562a3f9"
+              }
+            }
+          }
+        },
         {
           "version": "0.2.1",
           "kind": "task",

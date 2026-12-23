@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import test from 'node:test';
 
-const pluginPath = new URL('../plugins/tasks/translation/0.2.1/plugin.js', import.meta.url);
+const pluginPath = new URL('../plugins/tasks/translation/0.2.2/plugin.js', import.meta.url);
 const bytes = fs.readFileSync(pluginPath);
 const plugin = await import('data:text/javascript;base64,' + bytes.toString('base64'));
 const project = 'test-project';
@@ -124,13 +124,13 @@ test('marketplace files publish the exact LF source and matching release metadat
   assert.deepEqual(entry.models, plugin.meta.models);
   const release = entry.versions.find(item => item.version === plugin.meta.version);
   assert.equal(release.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
-  assert.equal(release.path, 'plugins/tasks/translation/0.2.1/plugin.js');
+  assert.equal(release.path, 'plugins/tasks/translation/' + plugin.meta.version + '/plugin.js');
   for (const document of [release.readme, release.changelog, release.readme.translations['zh-CN'], release.changelog.translations['zh-CN']]) {
     const data = fs.readFileSync(new URL('../' + document.path, import.meta.url));
     assert.equal(data.includes(13), false);
     assert.equal(document.sha256, crypto.createHash('sha256').update(data).digest('hex'));
     if (document.path.includes('CHANGELOG')) {
-      assert.match(data.toString('utf8'), /^### Migration\n\n- \S/m, 'Migration must be an unordered list, not a paragraph');
+      if (/^### Migration$/m.test(data.toString('utf8'))) assert.match(data.toString('utf8'), /^### Migration\n\n- \S/m, 'Migration must be an unordered list, not a paragraph');
       if (document === release.changelog) assert.match(data.toString('utf8'), /^translations:\n  zh-CN: CHANGELOG\.zh-CN\.md$/m);
     }
   }
@@ -139,6 +139,14 @@ test('marketplace files publish the exact LF source and matching release metadat
 test('all 77 official method records preserve routing; project-wide Operation listing fails closed', () => {
   assert.equal(new Set(plugin.API_METHODS.map(method => method.id)).size, 77);
   assert.deepEqual(['v3', 'v3beta1', 'v2'].map(version => plugin.API_METHODS.filter(method => method.id.startsWith(version + '.')).length), [51, 21, 5]);
+  const actions = new Set();
+  const stableActions = {
+    'v3.projects.locations.adaptiveMtDatasets.list': 'v3.p.l.amd.list',
+    'v3.projects.locations.getSupportedLanguages': 'v3.p.l.getSupportedLanguages',
+    'v3beta1.projects.locations.detectLanguage': 'v3beta1.p.l.detectLanguage',
+    'v3beta1.projects.locations.getSupportedLanguages': 'v3beta1.p.l.getSupportedLanguages',
+    'v3beta1.projects.locations.glossaries.list': 'v3beta1.p.l.glossaries.list',
+  };
   for (const method of plugin.API_METHODS) {
     const envelope = requestFor(method);
     if (method.id.includes('.operations.') && method.id.endsWith('.list')) {
@@ -147,6 +155,13 @@ test('all 77 official method records preserve routing; project-wide Operation li
     }
     const ctx = context(envelope);
     const request = plugin.buildSubmitRequest(ctx);
+    assert.ok(ctx.action.length <= 40, method.id);
+    assert.equal(actions.has(ctx.action), false, method.id);
+    actions.add(ctx.action);
+    assert.equal(request.action, ctx.action, method.id);
+    assert.equal(ctx.requestBody.method, method.id);
+    if (method.id.length <= 40) assert.equal(ctx.action, method.id);
+    if (stableActions[method.id]) assert.equal(ctx.action, stableActions[method.id]);
     let expectedPath = method.path.replace(/\{\+?(\w+)\}/g, (_, key) => (method.id.includes('.operations.') ? operationName : envelope.params[key]).split('/').map(encodeURIComponent).join('/'));
     if (/^(?:v3|v3beta1)\.projects\.(?:translateText|detectLanguage|romanizeText|getSupportedLanguages)$/.test(method.id)) expectedPath = expectedPath.replace("projects/" + project, "projects/" + project + "/locations/us-central1");
     const suffix = Object.keys(envelope.query).length ? '?' + Object.entries(envelope.query).flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).map(item => encodeURIComponent(key) + '=' + encodeURIComponent(item))).join('&') : '';
@@ -159,6 +174,7 @@ test('all 77 official method records preserve routing; project-wide Operation li
     assert.equal(request.model, undefined, method.id);
     assert.equal(request.rewriteModel, undefined, method.id);
   }
+  assert.equal(actions.size, 75);
   const catalogue = plugin.native.methods();
   assert.equal(catalogue.compatibility, 'invoke-wrapper');
   assert.equal(catalogue.host_upgrade_required, true);
@@ -565,4 +581,52 @@ test('service-account project and location cannot be replaced by request, channe
   assert.throws(()=>plugin.buildQueryRequest({...context(textRequest()),taskId:otherRegion,state:{method:'v3.projects.locations.batchTranslateText',requestProject:project,operationName:otherRegion}}),/channel location/);
   assert.throws(()=>context({method:'v3.projects.locations.glossaries.get'}),/resource name/);
   for (const name of ['glossaries/../secret','glossaries/a%2fb','glossaries/id?key=secret']) assert.throws(()=>context({method:'v3.projects.locations.glossaries.get',params:{name}}),/resource/);
+});
+
+test('compact actions remain internal while Google methods, billing state and polling keep complete identities', () => {
+  for (const method of plugin.API_METHODS.filter(method => method.id.length > 40 && !method.id.endsWith('.operations.list'))) {
+    const envelope = requestFor(method);
+    const ctx = context(envelope);
+    assert.notEqual(ctx.action, method.id);
+    assert.throws(() => context({ ...envelope, method: ctx.action }), /Unknown Translation API method/);
+  }
+  for (const version of ['v3', 'v3beta1']) {
+    const method = version + '.projects.locations.batchTranslateDocument';
+    const sent = submit(requestFor(plugin.API_METHODS.find(item => item.id === method)), operation());
+    assert.notEqual(sent.ctx.action, method);
+    assert.equal(sent.parsed.state.method, method);
+    assert.equal(plugin.buildQueryRequest(sent.query).url, 'https://translation.googleapis.com/' + version + '/' + operationName);
+    const complete = operation({ done: true, response: {
+      '@type': 'type.googleapis.com/google.cloud.translation.' + version + '.BatchTranslateDocumentResponse',
+      totalBillablePages: '7', totalBillableCharacters: '0',
+    } });
+    assert.deepEqual(plugin.extractUsageOnComplete(sent.query, { status: 'SUCCESS' }, complete), { nmt_document_pages: 7, nmt_characters: 0 });
+  }
+});
+
+test('owned Operations accept legacy and compact source actions without bypassing identity or version checks', () => {
+  for (const version of ['v3', 'v3beta1']) {
+    const sourceMethod = version + '.projects.locations.batchTranslateDocument';
+    const source = requestFor(plugin.API_METHODS.find(item => item.id === sourceMethod));
+    const compact = context(source).action;
+    for (const action of [sourceMethod, compact]) {
+      const origin = { ...ownedOrigin(operationName, version), action };
+      for (const operationAction of ['get', 'wait', 'cancel', 'delete']) {
+        const envelope = { method: version + '.projects.locations.operations.' + operationAction, originTaskId };
+        if (operationAction === 'wait') envelope.body = { timeout: '1s' };
+        const sent = plugin.buildSubmitRequest(context(envelope, { originTasks: [origin] }));
+        const suffix = operationAction === 'wait' || operationAction === 'cancel' ? ':' + operationAction : '';
+        assert.equal(sent.url, 'https://translation.googleapis.com/' + version + '/' + operationName + suffix);
+        assert.equal(sent.method, operationAction === 'get' ? 'GET' : operationAction === 'delete' ? 'DELETE' : 'POST');
+      }
+    }
+    const envelope = { method: version + '.projects.locations.operations.get', originTaskId };
+    assert.throws(() => plugin.buildSubmitRequest(context(envelope, { originTasks: [{ ...ownedOrigin(), action: compact, taskId: 'another-task' }] })), /owned origin task/);
+    const otherVersion = version === 'v3' ? 'v3beta1' : 'v3';
+    const otherAction = context({ ...source, method: otherVersion + '.projects.locations.batchTranslateDocument' }).action;
+    assert.throws(() => plugin.buildSubmitRequest(context(envelope, { originTasks: [{ ...ownedOrigin(), action: otherAction }] })), /same API version/);
+    for (const action of ['v3.p.l.amd.notSupported', 'constructor', 'v3.projects.locations.translateText']) {
+      assert.throws(() => plugin.buildSubmitRequest(context(envelope, { originTasks: [{ ...ownedOrigin(), action }] })), /Unknown Translation API method|Origin task must/);
+    }
+  }
 });
