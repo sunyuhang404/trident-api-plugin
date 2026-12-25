@@ -254,6 +254,10 @@
     {
       "key": "qianfan_kling",
       "name": "Qianfan Kling",
+      "iconFile": {
+        "path": "plugins/tasks/qianfan_kling/1.0.0/icon.svg",
+        "sha256": "b83997fac2f27d752e884385fb3ed2c8c08f497a1d5b1aa53897082b005ffb03"
+      },
       "description": {
         "en": "Kling video generation through Baidu Qianfan",
         "zh": "通过百度千帆接入可灵视频模型"

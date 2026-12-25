@@ -36,7 +36,9 @@ test('marketplace package matches manifest, LF bytes, and digests', () => {
   assert.deepEqual(plugin.meta.usageSchema.units, { type: 'number', unit: 'credit', description: { en: 'Kling credit unit price', zh: '可灵资源包单位单价' } });
   const version = entry.versions.find((item) => item.version === entry.latest);
   assert.equal(version.kind, 'task');
-  for (const file of [version, version.changelog, version.changelog.translations['zh-CN']]) {
+  assert.equal(entry.iconFile.path, 'plugins/tasks/qianfan_kling/1.0.0/icon.svg');
+  assert.ok(fs.statSync(new URL(entry.iconFile.path, root)).size <= 512 * 1024);
+  for (const file of [entry.iconFile, version, version.changelog, version.changelog.translations['zh-CN']]) {
     const bytes = fs.readFileSync(new URL(file.path, root));
     assert.equal(bytes.includes(0x0d), false, file.path);
     assert.equal(bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), false, file.path);
